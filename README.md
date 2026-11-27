@@ -179,6 +179,24 @@ actions:
 
 The proxy stays in `auto` throughout; no need to switch it off and the heater on by hand, and no timer that a restart could lose.
 
+Either kind can cap the fan level meanwhile ("Fan level at most" in the dialogs, `"max_level": 1` or the level's name in the payload): the plan and the proxy keep the unit, or the room's units, no higher.
+
+A target holds in the plan only until the room should get there (where the last plan has it reach the target), a quarter of an hour more and as long as it is to be held after; after that the plan has the room back on its rules. Each plan, five minutes on, holds it longer should it take longer.
+
+**Away.** "Away…" on the overview puts every room in one comfort function (frost protection by default) until a time: no airing is suggested meanwhile, rules and calendar wait, an override asked for meanwhile still holds, and the plan has the rooms warm again by the time you are back. "I'm back" ends it at once. From Home Assistant, a presence automation say:
+
+```yaml
+rest_command:
+  climate_away:  # until: "18:00", an ISO date and time, or hours/days instead
+    url: http://<host>:8099/api/away
+    method: POST
+    content_type: application/json
+    payload: '{"function": "{{ function | default("frost") }}", "hours": {{ hours | default(24) }}}'
+  climate_back:
+    url: http://<host>:8099/api/away
+    method: DELETE
+```
+
 **Fan levels.** The plan gives each unit a heat output for the current five minutes. A fan level delivers fixed heat, so a target between two levels is met by alternating between them minute by minute.
 
 **Heating or cooling.** All AC units share one outdoor unit, so they run in the same mode. When rooms would drift too warm and it gets warm enough outside, cooling is planned too and the cheaper plan wins.

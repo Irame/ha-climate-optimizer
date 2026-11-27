@@ -975,3 +975,24 @@ def test_plans_on_the_clock_start_from_the_last_plan(client):
     assert any(x[3] == "warm" for x in last()[3]), last()
     client.portal.call(p.replan)  # on the clock: from the plan before (in its mode)
     assert any(x[3] == "warm" for x in last()[3]), last()
+
+
+def test_away_puts_every_room_in_one_function_until_then(client):
+    import time as _t
+
+    try:
+        a = client.post("/api/away", json={"function": "Frost protection only", "hours": 24}).json()["away"]
+        assert a["function"] == "frost" and a["until"] > _t.time() * 1000 + 23 * 3.6e6
+        assert client.get("/api/status").json()["away"]["function"] == "frost"
+        r = client.post("/api/plan").json()
+        fn = r["info"]["schedule"]["function"]
+        assert all(fn[z][0] == "frost" for z in fn), fn
+        t = r["plan"]["t"]
+        back = next(k for k, x in enumerate(t) if x > a["until"] + 30 * 60_000)
+        assert any(fn[z][back] != "frost" for z in fn)  # back to the rules once home
+        assert client.post("/api/away", json={"function": "nope", "hours": 2}).status_code == 422
+        assert client.post("/api/away", json={"hours": 0}).status_code == 422
+        assert client.post("/api/away", json={"until": "18:00"}).json()["away"]["function"] == "frost"  # by default
+    finally:
+        client.delete("/api/away")
+    assert client.get("/api/away").json()["away"] is None

@@ -248,7 +248,7 @@ def create_app(service: Service | None = None, data_dir: Path | None = None) -> 
                       "training": s.trainer.running, "progress": s.trainer.progress(), "error": s.trainer.error},
             "backfill": s.collector.backfill_status, "units": units, "zones": zones,
             "outdoor": p.live(cfg.mapping.get("outdoor")), "uptime_s": time.time() - s.started, "tz": str(p.tz()),
-            "build": BUILD, "overrides": p.overrides.list(), "correction": p.correction(),
+            "build": BUILD, "overrides": p.overrides.list(), "correction": p.correction(), "away": p.away(),
             "plan_lead_s": round(p.plan_lead(), 0),
         })
 
@@ -306,6 +306,44 @@ def create_app(service: Service | None = None, data_dir: Path | None = None) -> 
         except (KeyError, TypeError, ValueError) as e:
             raise HTTPException(422, str(e) if not isinstance(e, KeyError) else f"missing {e}")
         return _json(o.to_dict())
+
+    # ---- away: every room in one comfort function until a time ----
+    @app.get("/api/away", dependencies=[Depends(auth)])
+    async def get_away():
+        return _json({"away": svc().planner.away()})
+
+    @app.post("/api/away", dependencies=[Depends(auth)])
+    async def set_away(body: dict):
+        """{function?, until? | hours? | days?}: away until then (a time "18:00", an ISO date and
+        time, or ms), every room in that comfort function (by id or name; frost protection by
+        default, else the most relaxed). The plan heats back up in time for the return."""
+        from .overrides import parse_time
+        s = svc()
+        p = s.planner
+        cfg = s.cfgs.config
+        now = time.time() * 1000
+        fns = {f["id"]: f for f in cfg.functions}
+        want = str(body.get("function") or "").strip().lower()
+        fid = next((i for i, f in fns.items() if want and want in (i.lower(), str(f.get("name", "")).lower())), None)
+        if want and fid is None:
+            raise HTTPException(422, f"function: none called {body.get('function')!r} ({', '.join(fns)})")
+        fid = fid or ("frost" if "frost" in fns else "relaxed" if "relaxed" in fns else next(iter(fns)))
+        try:
+            until = parse_time(body.get("until"), now, p.tz())
+            if until is None and (body.get("hours") or body.get("days")):
+                until = now + float(body.get("hours") or 0) * 3.6e6 + float(body.get("days") or 0) * 864e5
+        except (TypeError, ValueError) as e:
+            raise HTTPException(422, f"until: {e}")
+        if until is None or until <= now:
+            raise HTTPException(422, "until (or hours, days): a time to come")
+        if until > now + 60 * 864e5:
+            raise HTTPException(422, "until: at most 60 days ahead")
+        return _json({"away": await p.set_away(fid, until)})
+
+    @app.delete("/api/away", dependencies=[Depends(auth)])
+    async def end_away():
+        await svc().planner.set_away(None, None)
+        return {"away": None}
 
     @app.delete("/api/overrides", dependencies=[Depends(auth)])
     async def cancel_overrides(zone: str | None = None, unit: str | None = None, id: str | None = None):

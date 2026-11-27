@@ -583,7 +583,7 @@ class Planner:
         prev = self.state.plan if self.state.plan is not None and now_ms - (self.state.created or 0) < 15 * MIN else None
         reach = self.overrides.reach_times(now_ms, temps, prev)  # a target is held until reached, not the whole plan
         res = resolve(step_starts, step_ends, zids, [u.id for u in layout.units], cfg.defaults, cfg.rule_objs(),
-                      events + self.overrides.specs(now_ms, layout, tz, reach))
+                      events + self.away_specs(now_ms, tz) + self.overrides.specs(now_ms, layout, tz, reach))
 
         # comfort temperatures: the proxy's target, else the configured one; an override's where it holds
         comfort, functions, proxies = {}, {}, {}
@@ -1084,6 +1084,37 @@ class Planner:
         })
         log.info("plan: %s, %.2f € over %.0f h, %.1f s (%s)", plan.mode, plan.cost["total"], (plan.t[-1] - plan.t[0]) / 3.6e6,
                  info.get("solve_seconds", plan.seconds), plan.status)
+
+    # ---- away: every room in one comfort function for a while ----
+    def away(self, now_ms: float | None = None) -> dict | None:
+        """{"function", "until", "since"} while away; None otherwise (and once over)."""
+        a = self.store.get("away") or {}
+        now_ms = now_ms if now_ms is not None else time.time() * 1000
+        if not a.get("until"):
+            return None
+        if a["until"] <= now_ms:
+            self.store.put("away", {})
+            return None
+        return a
+
+    async def set_away(self, function: str | None, until_ms: float | None) -> dict | None:
+        """Away until then, every room in that comfort function (None: back home); planned at once."""
+        if function is None or until_ms is None:
+            self.store.put("away", {})
+        else:
+            self.store.put("away", {"function": function, "until": int(until_ms), "since": int(time.time() * 1000)})
+        asyncio.create_task(self._after_change([u.id for u in self.cfg.layout_obj().units]))
+        return self.away()
+
+    def away_specs(self, now_ms: float, tz) -> list[dict]:
+        """Away as rules for resolve(): every room in its function and no airing, above the rules
+        and the calendar, below a room's override (one asked for meanwhile still holds)."""
+        a = self.away(now_ms)
+        if not a:
+            return []
+        span = {"start": datetime.fromtimestamp(now_ms / 1000 - 60, tz), "end": datetime.fromtimestamp(a["until"] / 1000, tz),
+                "name": "Away", "priority": 15_000, "calendar": False}
+        return [{**span, "action": "comfort", "zones": [], "function": a["function"]}, {**span, "action": "no_airing"}]
 
     # ---- overrides ----
     def _levels_now(self, uid: str, unit, k: int | None) -> tuple[int, int]:

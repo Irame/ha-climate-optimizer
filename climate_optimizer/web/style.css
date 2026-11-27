@@ -265,3 +265,5 @@ button:disabled { opacity: 0.5; cursor: default; }
 .steps-sum td.num, .steps-sum th.num { white-space: nowrap; }
 .steps-sum td .hint { font-size: 12px; }
 .fields .span-all { grid-column: 1 / -1; }
+.away-msg { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.away-row { margin: 0 0 8px; }

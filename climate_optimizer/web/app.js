@@ -180,6 +180,11 @@ pages.dashboard = async (redraw) => {
   let html = '';
   if (!st.ha.connected) html += `<div class="msg err">Home Assistant: ${esc(st.ha.error || 'not connected')}. Check <a href="#settings">Settings</a>.</div>`;
   if (S.plan?.error) html += `<div class="msg err">Planning: ${esc(S.plan.error)}</div>`;
+  const away = st.away;
+  const fnName = id => (S.config.functions || []).find(f => f.id === id)?.name || id;
+  html += away
+    ? `<div class="msg away-msg"><span>Away until ${fmtDay(away.until, S.tz)} ${fmtTime(away.until, S.tz)} · every room ${esc(fnName(away.function))}, warm again by then</span><span class="spacer"></span><button data-away-change>Change…</button><button class="primary" data-away-end>I'm back</button></div>`
+    : `<div class="row away-row"><span class="spacer"></span><button data-away-change>Away…</button></div>`;
   for (const n of info.notes || []) html += `<div class="msg">${esc(n)}</div>`;
   if (st.shadow) html += `<div class="msg">Shadow mode: the optimizer plans and shows what it would do, but the proxies keep their own thermostats. Switch it off in <a href="#settings">Settings</a> once the plans look right.</div>`;
 
@@ -260,6 +265,12 @@ pages.dashboard = async (redraw) => {
     await api('airing/skip', { method: 'POST', body: JSON.stringify({ skip: b.dataset.airSkip }) }).catch(() => null);
     setTimeout(() => { if (current === 'dashboard') pages.dashboard(); }, 2500);
   });
+  root.querySelectorAll('[data-away-change]').forEach(b => b.onclick = () => awayDialog(st.away));
+  root.querySelectorAll('[data-away-end]').forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    await api('away', { method: 'DELETE' }).catch(() => null);
+    afterOverride();
+  });
   root.querySelectorAll('[data-ov-cancel]').forEach(b => b.onclick = async () => {
     b.disabled = true;
     await api('overrides?id=' + encodeURIComponent(b.dataset.ovCancel), { method: 'DELETE' }).catch(() => null);
@@ -335,6 +346,32 @@ function dialog(html) {
   d.showModal();
   return d;
 }
+// away: every room in one comfort function until a time; the plan has them warm again by then
+function awayDialog(cur) {
+  const fns = S.config.functions || [];
+  const def = cur?.function || (fns.some(f => f.id === 'frost') ? 'frost' : fns.some(f => f.id === 'relaxed') ? 'relaxed' : fns[0]?.id);
+  const local = ms => { const d = new Date(ms); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); };
+  const tomorrow = new Date(); tomorrow.setDate(tomorrow.getDate() + 1); tomorrow.setHours(18, 0, 0, 0);
+  const d = dialog(`<form method="dialog"><h3 style="margin-top:0">Away</h3>
+    <div class="fields">
+      <label class="field">Every room<select name="function">${fns.map(f => `<option value="${esc(f.id)}" ${f.id === def ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}</select></label>
+      <label class="field">Back at<input type="datetime-local" name="until" value="${local(cur?.until || tomorrow.getTime())}" required></label>
+    </div>
+    <div class="row" style="gap:6px;flex-wrap:wrap;margin:4px 0 8px">${[['3 h', 3], ['1 day', 24], ['3 days', 72], ['1 week', 168]].map(([l, h]) => `<button type="button" data-plus="${h}">${l}</button>`).join('')}</div>
+    <p class="hint">Until then every room keeps only to this comfort function (no airing suggested); calendar and rules wait, an override asked for meanwhile still holds. The plan has the rooms warm again by the time you are back.</p>
+    <div class="row" style="justify-content:flex-end;gap:8px"><span class="hint" data-msg></span><button type="button" data-close>Cancel</button><button class="primary" value="ok">${cur ? 'Change' : 'Away'}</button></div></form>`);
+  const f = d.querySelector('form');
+  d.querySelectorAll('[data-plus]').forEach(b => b.onclick = () => { f.until.value = local(Date.now() + +b.dataset.plus * H); });
+  f.onsubmit = async e => {
+    e.preventDefault();
+    try {
+      await api('away', { method: 'POST', body: JSON.stringify({ function: f.function.value, until: f.until.value }) });
+      d.close();
+      afterOverride();
+    } catch (err) { d.querySelector('[data-msg]').textContent = err.message; }
+  };
+}
+
 // a select of the fan levels the units allow, for "no higher than" (empty: any)
 function levelSelect(unitIds) {
   const ac = S.config.layout.units.filter(u => unitIds.includes(u.id) && u.kind === 'ac');
