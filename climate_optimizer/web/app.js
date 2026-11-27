@@ -8,6 +8,7 @@ const SLOTS = ['--s1', '--s2', '--s3', '--s4', '--s5', '--s6', '--s7', '--s8'];
 const slot = i => css(SLOTS[i % SLOTS.length]);
 const num = (v, d = 1) => (v === null || v === undefined || !isFinite(v)) ? '–' : Number(v).toFixed(d);
 const H = 36e5, MIN = 6e4;
+const avg = a => { const v = (a || []).filter(x => x !== null && x !== undefined && isFinite(x)); return v.length ? v.reduce((p, c) => p + c, 0) / v.length : null; };
 
 function token() { try { return localStorage.getItem('co-token') || ''; } catch { return ''; } }
 async function api(path, opts = {}) {
@@ -109,6 +110,16 @@ function ago(ms) {
 
 // ---- routing ------------------------------------------------------------------
 const pages = {};
+
+// simple or advanced: per browser, simple to start with; the advanced shows what is marked .adv
+function mode() { try { return localStorage.getItem('co-mode') || 'simple'; } catch { return 'simple'; } }
+function setMode(m) {
+  try { localStorage.setItem('co-mode', m); } catch { }
+  document.body.classList.toggle('simple', m === 'simple');
+  document.querySelectorAll('#mode-switch [data-mode]').forEach(b => { b.classList.toggle('active', b.dataset.mode === m); b.setAttribute('aria-pressed', b.dataset.mode === m); });
+}
+setMode(mode());
+document.querySelectorAll('#mode-switch [data-mode]').forEach(b => b.onclick = () => setMode(b.dataset.mode));
 let current = null;
 function route() {
   const name = (location.hash || '#dashboard').slice(1);
@@ -379,20 +390,35 @@ function drawDefrost(d) {
   if (!box) return;
   if (d.error) { box.innerHTML = `<p class="hint">${esc(d.error)}</p>`; return; }
   const bands = (d.bands || []).filter(b => b.running_h >= 1 || b.count);
-  let html = `<p class="hint" style="margin-top:0">In the last ${d.days} days, ${d.count} times with an AC unit heating (${num(d.running_h, 0)} h in all) the outdoor unit's phase dropped to a fraction for a few minutes and came back: most likely defrosting. Not planned with yet; check the times against when you heard the unit go quiet and hiss, or saw steam over it.</p>`;
+  const often = bands.filter(b => b.count && b.per_running_h).sort((a, b) => b.per_running_h - a.per_running_h).slice(0, 2);
+  let html = `<p class="simple-only" style="margin-top:0">${d.count
+    ? `In the last ${d.days} days the outdoor unit defrosted about ${d.count} times, ` + often.map(b => `at ${num(b.from, 0)} to ${num(b.to, 0)} °C outside about every ${num(1 / b.per_running_h, 1)} hours of running`).join(', ') + '.'
+    : `No defrosting found in the last ${d.days} days.`}</p>`;
+  html += `<p class="hint adv" style="margin-top:0">In the last ${d.days} days, ${d.count} times with an AC unit heating (${num(d.running_h, 0)} h in all) the outdoor unit's phase dropped to a fraction for a few minutes and came back: most likely defrosting. Not planned with yet; check the times against when you heard the unit go quiet and hiss, or saw steam over it.</p>`;
   if (bands.length) {
-    html += `<div class="table-wrap"><table><tr><th>Outside (weather)</th><th class="num">Running</th><th class="num">Found</th><th class="num">Per running hour</th><th class="num">Lasting</th><th class="num">After a run of</th></tr>`;
+    html += `<div class="table-wrap adv"><table><tr><th>Outside (weather)</th><th class="num">Running</th><th class="num">Found</th><th class="num">Per running hour</th><th class="num">Lasting</th><th class="num">After a run of</th></tr>`;
     for (const b of bands) html += `<tr><td>${num(b.from, 0)} to ${num(b.to, 0)} °C</td><td class="num">${num(b.running_h, 0)} h</td><td class="num">${b.count}</td>
       <td class="num">${b.per_running_h === null ? '–' : num(b.per_running_h, 2)}</td><td class="num">${b.minutes === null ? '–' : num(b.minutes, 0) + ' min'}</td><td class="num">${b.ran_min === null ? '–' : num(b.ran_min, 0) + ' min'}</td></tr>`;
     html += '</table></div>';
   }
   const ev = (d.events || []).slice(-12).reverse();
   if (ev.length) {
-    html += `<details class="set-more"><summary>The last ${ev.length}</summary><div class="table-wrap"><table><tr><th>When</th><th class="num">Minutes</th><th class="num">Phase before → low</th><th class="num">Outside</th><th class="num">Ran before</th></tr>`;
+    html += `<details class="set-more adv"><summary>The last ${ev.length}</summary><div class="table-wrap"><table><tr><th>When</th><th class="num">Minutes</th><th class="num">Phase before → low</th><th class="num">Outside</th><th class="num">Ran before</th></tr>`;
     for (const e of ev) html += `<tr><td>${fmtDay(e.start, S.tz)} ${fmtTime(e.start, S.tz)}</td><td class="num">${e.minutes}</td><td class="num">${num(e.before_kw, 1)} → ${num(e.low_kw, 1)} kW</td><td class="num">${e.tout === null ? '–' : num(e.tout, 1) + ' °C'}</td><td class="num">${e.ran_min} min</td></tr>`;
     html += '</table></div></details>';
   }
   box.innerHTML = html;
+}
+
+// a comfort function in a sentence, for the simple view
+function fnSentence(f) {
+  const b = f.below || {}, a = f.above || {};
+  const ct = x => num((x || 0) * 100, 0);
+  let s = `Up to ${num(b.deadband ?? 0, 1)} K below the comfort temperature costs nothing`;
+  s += b.linear || b.quadratic ? `, beyond it about ${ct((b.linear || 0) + (b.quadratic || 0))} ct an hour for the first K` : '';
+  if (b.limit) s += `, never more than ${num(b.limit, 1)} K below`;
+  if (a && (a.linear || a.quadratic)) s += `; above it, free up to ${num(a.deadband ?? 0, 1)} K`;
+  return s + '.';
 }
 
 // a select of the fan levels the units allow, for "no higher than" (empty: any)
@@ -805,7 +831,9 @@ pages.comfort = async (redraw) => {
   let html = `<div class="toolbar"><h2 style="margin:0">Comfort &amp; schedules</h2><span class="spacer"></span>
     <span id="cf-msg" class="hint"></span><button id="cf-reset">Discard changes</button><button class="primary" id="cf-save">Save</button></div>
     <p class="hint">What being off the comfort temperature is worth, in euros per hour. The optimizer weighs this against electricity: a cheap deviation is taken when it saves more than it costs. Inside the deadband nothing is paid; the limit is not crossed unless it can't be helped.</p>`;
-  html += '<div id="fn-list"></div><div class="row" style="margin-bottom:14px"><button id="fn-add">Add comfort function</button></div>';
+  html += `<div class="card simple-only"><h3>Comfort functions</h3>${D.functions.map(f => `<div class="fn-line"><b>${esc(f.name)}</b> <span class="hint">${esc(fnSentence(f))}</span></div>`).join('')}
+    <p class="hint" style="margin-bottom:0">Which one a room keeps to is set below, by rules and by the calendar. How strict each is can be changed in the advanced view.</p></div>`;
+  html += '<div class="adv"><div id="fn-list"></div><div class="row" style="margin-bottom:14px"><button id="fn-add">Add comfort function</button></div></div>';
   // zones
   html += `<div class="card"><h3>Rooms</h3><div class="table-wrap"><table><tr><th>Room</th><th>Comfort function when no rule applies</th><th>Comfort temperature</th></tr>`;
   for (const z of L.zones) {
@@ -828,16 +856,16 @@ pages.comfort = async (redraw) => {
     <div class="fields" style="margin-top:10px">
       <label class="field">Minutes, all windows open<input type="number" min="2" max="60" step="1" data-air="duration_min" value="${A.duration_min}"></label>
       <label class="field">Times a day<input type="number" min="1" max="4" step="1" data-air="per_day" value="${A.per_day}"></label>
-      <label class="field">At least apart (h)<input type="number" min="0.5" max="12" step="0.5" data-air="min_gap_h" value="${A.min_gap_h}"></label>
-      <label class="field">Sensor in Home Assistant<input data-air="sensor" value="${esc(A.sensor)}" placeholder="none"></label>
+      <label class="field adv">At least apart (h)<input type="number" min="0.5" max="12" step="0.5" data-air="min_gap_h" value="${A.min_gap_h}"></label>
+      <label class="field adv">Sensor in Home Assistant<input data-air="sensor" value="${esc(A.sensor)}" placeholder="none"></label>
     </div>
-    <label class="check" style="margin-top:12px"><input type="checkbox" id="vent-on" ${A.venting ? 'checked' : ''}> Also open the windows to cool, for as long as it pays (summer nights)</label>
-    <div class="fields" style="margin-top:10px">
+    <label class="check adv" style="margin-top:12px"><input type="checkbox" id="vent-on" ${A.venting ? 'checked' : ''}> Also open the windows to cool, for as long as it pays (summer nights)</label>
+    <div class="fields adv" style="margin-top:10px">
       <label class="field">Opening them is worth avoiding (€ each time)<input type="number" min="0" max="5" step="0.05" data-air="vent_hassle_eur" value="${A.vent_hassle_eur ?? 0.1}"></label>
       <label class="field">Sensor: when to open them<input data-air="vent_sensor" value="${esc(A.vent_sensor || '')}"></label>
       <label class="field">Sensor: when to close open windows<input data-air="close_sensor" value="${esc(A.close_sensor || '')}"></label>
     </div>
-    <p class="hint">To cool, the plan opens every window room at once for as long as the outside air does better than the units, over night too, and as often as it pays for the bother priced above; the units there stay off meanwhile. A <b>No venting</b> rule keeps it from those times. The close sensor says when open windows are best closed, whoever opened them: at the end of an airing or a venting, after the airing minutes when it heats, at once when it cools and it is warmer outside.</p>
+    <p class="hint adv">To cool, the plan opens every window room at once for as long as the outside air does better than the units, over night too, and as often as it pays for the bother priced above; the units there stay off meanwhile. A <b>No venting</b> rule keeps it from those times. The close sensor says when open windows are best closed, whoever opened them: at the end of an airing or a venting, after the airing minutes when it heats, at once when it cools and it is warmer outside.</p>
     <p class="hint">The plan puts it where the heat let out and heated back costs least (when cooling: where the outside air cools best), with the units in the window rooms off meanwhile, on the hour or half hour. Not when a <b>No airing</b> rule or a <code>Lüften: aus</code> event says so. Airings done today are seen at the window sensors${windowRooms.length ? ' (' + windowRooms.map(z => esc(z.name)).join(', ') + ')' : ''}. Home Assistant gets the next one as a timestamp sensor, with its end and extra cost as attributes, to notify with.</p>
     ${A.enabled && !windowRooms.length ? '<div class="msg">No room has window sensors yet: set them in <a href="#settings">Settings</a>, the plan airs the rooms that have them.</div>' : ''}
     ${A.enabled && !airRule ? '<div class="row"><span class="hint">No rule keeps it from the night.</span><button id="air-night">Add “No airing at night”</button></div>' : ''}
@@ -1105,7 +1133,7 @@ pages.model = async () => {
   let html = `<div class="toolbar"><h2 style="margin:0">Model</h2><span class="spacer"></span>
     <button id="diag" title="The recorded history, settings without secrets, the model and its report, as one file">Download diagnostics</button>
     <button id="train" ${m.training ? 'disabled' : ''}>Retrain now</button>
-    <button id="train-fresh" ${m.training ? 'disabled' : ''}>Train from scratch</button></div>
+    <button id="train-fresh" class="adv" ${m.training ? 'disabled' : ''}>Train from scratch</button></div>
     <div id="diag-msg"></div>`;
   if (m.training) html += `<div class="card" id="train-card"><h3>Training</h3><div id="train-progress">${trainingProgress(m.progress)}</div></div>`;
   if (S.trainDone) { html += `<div class="msg ok">${esc(S.trainDone)}</div>`; S.trainDone = null; }
@@ -1117,25 +1145,26 @@ pages.model = async () => {
     html += `<div class="stats" style="margin-bottom:14px">
       <div class="stat"><div class="k">Trained</div><div class="v">${ago(rep.finished || rep.trained_at * 1000)}</div><div class="s">${(days.train || []).length} days to learn, ${(days.val || []).length} to check${rep.refit?.used ? `, then all ${rep.refit.days} learned` : ''} · ${num(rep.seconds, 0)} s</div></div>
       <div class="stat"><div class="k">Heat pump efficiency</div><div class="v">COP ${num(rep.cop7, 1)}</div><div class="s">at 7 °C outside, 21 °C inside</div></div>
+      <div class="stat"><div class="k">Room temperatures</div><div class="v">± ${num(avg(rep.rmse_val), 1)} K</div><div class="s">how far the model was off, predicting whole check days from midnight</div></div>
       <div class="stat"><div class="k">Electricity on check days</div><div class="v">${num(rep.energy?.sim, 1)} kWh</div><div class="s">${rep.energy?.observed ? 'measured ' + num(rep.energy.obs, 1) + ' kWh' : 'no phase measurement'}</div></div>
     </div>`;
     for (const w of rep.warnings || []) html += `<div class="msg">${esc(w)}</div>`;
     if (rep.outdoor_fit) {
       const of = rep.outdoor_fit, sides = ['diffuse', 'east', 'south', 'west'];
       const sun = of.sun.map((c, i) => [c, sides[i]]).filter(([c]) => c > 0.05).map(([c, s]) => `${num(c / 10, 1)} K per 100 W/m² of ${s} sun`).join(', ');
-      html += `<div class="msg">Outside temperature: the outdoor unit’s thermometer reads ${num(of.offset, 1)} K ${of.offset >= 0 ? 'above' : 'below'} the other in the dark (learned from ${num(of.dark / 12, 0)} h); the other reads high in the sun by ${sun || 'nothing to speak of'} (from ${num(of.lit / 12, 0)} h). Planned and trained with both, as fits.</div>`;
+      html += `<div class="msg adv">Outside temperature: the outdoor unit’s thermometer reads ${num(of.offset, 1)} K ${of.offset >= 0 ? 'above' : 'below'} the other in the dark (learned from ${num(of.dark / 12, 0)} h); the other reads high in the sun by ${sun || 'nothing to speak of'} (from ${num(of.lit / 12, 0)} h). Planned and trained with both, as fits.</div>`;
     }
     if (rep.power_note) html += `<div class="msg">${esc(rep.power_note)}</div>`;
     if (m.kept) html += `<div class="msg">Planning with an earlier model, chosen ${ago(m.kept)}. Nightly training waits until you retrain by hand.</div>`;
     const corr = S.status?.correction || {};
-    html += `<div class="card"><h3>Rooms</h3><div class="table-wrap"><table><tr><th>Room</th><th class="num">Error on check days</th><th class="num">Bias</th><th class="num">Heat stored</th><th class="num">Heat loss</th><th class="num">Time constant</th><th class="num">Model an hour on</th><th class="num">Correction</th></tr>`;
+    html += `<div class="card adv"><h3>Rooms</h3><div class="table-wrap"><table><tr><th>Room</th><th class="num">Error on check days</th><th class="num">Bias</th><th class="num">Heat stored</th><th class="num">Heat loss</th><th class="num">Time constant</th><th class="num">Model an hour on</th><th class="num">Correction</th></tr>`;
     L.zones.forEach((z, i) => {
       const zs = rep.zones?.[z.id] || {}, c = corr[z.id];
       html += `<tr><td>${esc(z.name)}</td><td class="num">${num(rep.rmse_val?.[i], 2)} K</td><td class="num">${num(rep.bias_val?.[i], 2)} K</td><td class="num">${num(zs.C, 1)} kWh/K</td><td class="num">${num((zs.Hloss || 0) * 1000, 0)} W/K</td><td class="num">${num(zs.tau_h, 0)} h</td>
         <td class="num">${c && c.miss !== undefined ? (c.miss > 0 ? '+' : '') + num(c.miss, 2) + ' K' : '–'}</td><td class="num">${c ? (c.kw > 0 ? '+' : '') + num(c.kw * 1000, 0) + ' W' : '–'}</td></tr>`;
     });
     html += `</table></div><p class="hint">Error: how far whole days predicted from midnight, from nothing but weather and what the units did, stayed from the thermometers. Model an hour on: run over the last hour from where each room was, with what the units really did and the weather as it was, how much warmer (+) than measured the model ends it, lately. Correction: the heat the plans add for it, beyond the model (minus: the room loses more than the model knows), taken up within a couple of hours and fading within a day once the misses stop (Settings). What was planned or decided meanwhile (a comfort temperature changed, a run, a rule) plays no part.</p></div>`;
-    html += `<div class="card"><h3>Units</h3><div class="table-wrap"><table><tr><th>Unit</th><th>Heat per fan level</th></tr>`;
+    html += `<div class="card adv"><h3>Units</h3><div class="table-wrap"><table><tr><th>Unit</th><th>Heat per fan level</th></tr>`;
     for (const u of L.units) {
       const p = m.params.units[u.id] || {};
       html += `<tr><td>${esc(u.name)}</td><td>${p.heat ? p.heat.map((v, i) => `level ${i}: ${num(v, 2)} kW`).join(' · ') : num(p.kw, 2) + ' kW'}</td></tr>`;
@@ -1144,7 +1173,7 @@ pages.model = async () => {
     const pc = rep.plant;
     if (pc) {
       const pl = m.params.plant;
-      html += `<div class="card"><h3>Outdoor unit</h3><div class="two"><div>
+      html += `<div class="card adv"><h3>Outdoor unit</h3><div class="two"><div>
         <div class="stats" style="grid-template-columns:repeat(auto-fill,minmax(120px,1fr))">
           <div class="stat"><div class="k">Base while running</div><div class="v">${num(pl.base ?? pl.standby, 2)} kW</div></div>
           <div class="stat"><div class="k">Electric limit</div><div class="v">${pl.Pmax ? num(pl.Pmax, 2) + ' kW' : '–'}</div><div class="s">${pc.hours_at_limit > 0.5 ? `reached for ${num(pc.hours_at_limit, 1)} h` : 'not reached yet: at least this'}</div></div>
@@ -1160,20 +1189,20 @@ pages.model = async () => {
       const rfNote = !rf ? '' : rf.used
         ? `Predicted by the model learned without them. Once checked, it learned again from all ${rf.days} days, the check days included, and that model plans (error on the other days ${num(rf.rmse_before, 2)} → ${num(rf.rmse_after, 2)} K).`
         : `Not learned again with them: ${esc(rf.reason)}. The model checked here plans.`;
-      html += `<div class="card"><div class="toolbar"><h3 style="margin:0">Check days: predicted from midnight against measured</h3><span class="spacer"></span><div class="chips" id="val-days"></div></div>
+      html += `<div class="card adv"><div class="toolbar"><h3 style="margin:0">Check days: predicted from midnight against measured</h3><span class="spacer"></span><div class="chips" id="val-days"></div></div>
         ${rfNote ? `<p class="hint" style="margin-top:0">${rfNote}</p>` : ''}
         <div class="toolbar"><div class="chips" id="val-zones"></div></div><div id="val-chart"></div></div>`;
     }
   }
   const ex = m.explore;
-  html += `<div class="card"><div class="toolbar"><h3 style="margin:0">Every level</h3><span class="spacer"></span>
+  html += `<div class="card adv"><div class="toolbar"><h3 style="margin:0">Every level</h3><span class="spacer"></span>
     ${ex ? `<button id="explore-stop">Stop</button>` : `<label class="field" style="margin:0">Days <input type="number" id="explore-days" min="1" max="14" value="3" style="width:60px"></label><button id="explore">Try every level</button>`}</div>
     <p class="hint" style="margin-bottom:0">${ex
       ? `Trying every level until ${fmtDay(ex.until, S.tz)} ${fmtTime(ex.until, S.tz)}: for each AC unit the highest level allowed takes turns every 3 hours, another one the next day at the same hour.`
       : `The plan mostly reaches for the highest level, so training rarely sees what the lower ones do (and after a change of the proxies' power control, not at all). For a few days, each AC unit then runs no higher than a level that takes turns every 3 hours. It may cost a little comfort; the nightly training after it learns from those days.`}</p></div>`;
   html += `<div class="card"><h3>Defrosting</h3><div id="defrost"><p class="hint">Looking…</p></div></div>`;
   if ((m.models || []).length > 1) {
-    html += `<div class="card"><h3>Earlier models</h3><div class="table-wrap"><table><tr><th>Trained</th><th class="num">Days</th><th class="num">Error on check days</th><th>Heat per level (kW)</th><th></th></tr>`;
+    html += `<div class="card adv"><h3>Earlier models</h3><div class="table-wrap"><table><tr><th>Trained</th><th class="num">Days</th><th class="num">Error on check days</th><th>Heat per level (kW)</th><th></th></tr>`;
     for (const e of m.models) {
       const heat = Object.entries(e.heat || {}).map(([u, h]) => `${esc(unitOf(u)?.name || u)}: ${h.map(v => num(v, 1)).join(' / ')}`).join('<br>');
       html += `<tr><td>${fmtDay(e.trained, S.tz)} ${fmtTime(e.trained, S.tz)}${e.note ? `<div class="hint" style="margin:0">${esc(e.note)}</div>` : ''}</td>
@@ -1300,6 +1329,16 @@ const SETTINGS_TABS = [
   ['prices', 'Prices'], ['planning', 'Planning'], ['model', 'Model & data'],
 ];
 // the optimizer's own settings, grouped: [key, label, step, what it does]
+// planning precision in one choice: the numbers each sets (the advanced view shows them)
+const PLAN_PRESETS = {
+  quick: { name: 'Quick', binary_h: 0.25, fine_h: 2, mid_h: 6, time_limit_s: 20, stall_s: 10 },
+  balanced: { name: 'Balanced', binary_h: 1, fine_h: 2, mid_h: 6, time_limit_s: 30, stall_s: 10 },
+  thorough: { name: 'Thorough', binary_h: 2.5, fine_h: 3, mid_h: 6, time_limit_s: 60, stall_s: 10 },
+};
+const PRESET_KEYS = ['binary_h', 'fine_h', 'mid_h', 'time_limit_s', 'stall_s'];
+function presetOf(v) {
+  return Object.keys(PLAN_PRESETS).find(p => PRESET_KEYS.every(k => Math.abs(+v[k] - PLAN_PRESETS[p][k]) < 1e-9)) || 'custom';
+}
 const PLAN_GROUPS = () => [
   ['How far ahead', [
     ['horizon_min_h', 'Plan at least (h)', 1, 'Past the last known price the plan takes the prices of the day before. It plans at least this long, so its end, where it lets rooms cool because heat there is of no use to it any more, lies past the day it plans for.'],
@@ -1311,6 +1350,7 @@ const PLAN_GROUPS = () => [
     ['mid_h', '15-minute steps up to (h)', 0.5, 'After the five-minute steps, 15-minute steps up to this many hours from now; after that, 30-minute steps to the end of the plan. 6 by default.'],
     ['binary_h', 'On/off planned exactly for (h)', 0.05, 'For this long the plan decides each unit on or off at every step; after that, what share of each step it runs (a third, say), which the units do in pulses, so the plan shows the average and the room swings around it. Longer shows the pulses in the plan, but every plan takes longer, and only its first step is ever done: the next plan decides anew. Reaching past the five-minute steps, a unit runs a whole 15- or 30-minute step there or not at all. 0.25 by default.'],
     ['plan_lead_s', 'Start each plan before the 5-minute mark (s)', 5, `Each plan on the clock decides the step from the next five-minute mark and starts this long before it. 0: by itself, as long before as the slower plans of late took, half as much again and half a minute (1 to 4.5 minutes; now ${num(S.status?.plan_lead_s, 0)} s). Sooner, it decides on older readings; later, it may not be done in time.`],
+    ['mip_gap', 'Solver gap (0.01: 1 %)', 0.005, 'How close to the best possible a plan must be proven before a solve ends by itself (before the time limit or the stop above). Smaller: closer, longer.'],
     ['time_limit_s', 'Solver time limit (s)', 1, 'The most each solve may take; the best plan found by then is used, and the overview says "time limit". A plan solves several times (heating, maybe cooling, a check per unit whether to start now), so it can take a few times this long.'],
     ['stall_s', 'Stop a solve once its plan has not improved for (s)', 1, 'The solver mostly finds its plan within seconds, then spends the rest proving that none is better, which within the 1 % asked it often cannot before the time limit. Stopped once its plan has not improved for this long, it takes that plan ("stopped early"): plans come sooner, perhaps a little short of the best. The solver looks whether to stop only now and then, so a solve can run past this. 0: only the time limit. 10 by default.'],
   ]],
@@ -1327,6 +1367,15 @@ const PLAN_GROUPS = () => [
   ['Windows', [
     ['window_open_after_min', 'An opened window counts once open (min)', 0.5, 'The plan takes an opened window into account only once it has been open this long: stepping onto the balcony changes nothing.'],
     ['window_assume_open_min', 'An open window closes after (min)', 1, 'An open window is planned as open for this long from now, the units in its room off meanwhile; then as closed again.'],
+  ]],
+  ['Overrides', [
+    ['override_reached_k', 'A room’s target counts as reached within (K)', 0.05, 'An override to a temperature is over (or starts its hold) once the room is this near it. The plan aims there too.'],
+    ['override_give_up_h', 'A target not reached is dropped after (h)', 0.5, 'Should the room not get there (a window left open, too little heat), the override goes after this long.'],
+    ['override_margin_min', 'The plan holds a target past its expected arrival (min)', 5, 'The plan keeps a target this much longer than it expects the room to need, then the hold asked for; after that, the room’s rules again. Each plan, five minutes on, holds it longer should it take longer.'],
+  ]],
+  ['Fan levels', [
+    ['level_hold_min', 'Keep a fan level at least (min)', 0.5, 'A level set is kept at least this long before the next: a target between two levels is met by turns, but not every minute.'],
+    ['explore_block_h', '“Every level”: each level’s turn lasts (h)', 0.5, 'While trying every level (Model page), the highest level allowed changes this often.'],
   ]],
   ['Heating or cooling', [
     ['heat_below_outdoor', 'Heat only if colder outside than (°C)', 0.5, 'With the season on auto: heating is considered only when it gets colder than this outside within a day.'],
@@ -1381,10 +1430,11 @@ pages.settings = async () => {
   let tab = S.setTab;
   if (!tab) { try { tab = localStorage.getItem('co-settings-tab'); } catch { } }
   if (!SETTINGS_TABS.some(([k]) => k === tab)) tab = 'connection';
-  const field = (label, path, kind, info) => `<label class="field">${lab(label, info)}${entitySelect(path, kind, get(C, path) || '')}</label>`;
-  const multi = (label, path, kind, info) => `<label class="field">${lab(label, info)}${entityMulti(path, kind, get(C, path))}</label>`;
-  const numIn = (label, path, step, info, attrs = '') => `<label class="field">${lab(label, info)}<input type="number" step="${step}" data-path="${path}" value="${get(C, path) ?? ''}" ${attrs}></label>`;
-  const group = (title, body, info) => `<div class="set-group"><h4>${title}${infoBtn(info)}</h4>${body}</div>`;
+  const A = adv => adv ? ' adv' : '';  // shown only in the advanced view
+  const field = (label, path, kind, info, adv) => `<label class="field${A(adv)}">${lab(label, info)}${entitySelect(path, kind, get(C, path) || '')}</label>`;
+  const multi = (label, path, kind, info, adv) => `<label class="field${A(adv)}">${lab(label, info)}${entityMulti(path, kind, get(C, path))}</label>`;
+  const numIn = (label, path, step, info, attrs = '', adv) => `<label class="field${A(adv)}">${lab(label, info)}<input type="number" step="${step}" data-path="${path}" value="${get(C, path) ?? ''}" ${attrs}></label>`;
+  const group = (title, body, info, adv) => `<div class="set-group${A(adv)}"><h4>${title}${infoBtn(info)}</h4>${body}</div>`;
   const section = (key, body) => `<section class="set-tab" data-tab="${key}" ${key === tab ? '' : 'hidden'}>${body}</section>`;
   const optimizerUrl = location.origin + location.pathname.replace(/\/$/, '');
 
@@ -1397,14 +1447,14 @@ pages.settings = async () => {
     ${group('Home Assistant', `<div class="fields wide">
       <label class="field">${lab('URL', 'Where the optimizer reaches Home Assistant. Changing it asks for the token again, so a token never goes to another address.')}<input data-path="ha.url" value="${esc(C.ha.url)}" placeholder="http://homeassistant.local:8123" ${C.env?.ha_url ? 'disabled' : ''}>${C.env?.ha_url ? '<span class="hint">set by the container’s HA_URL</span>' : ''}</label>
       <label class="field">${lab('Long-lived access token', 'From your Home Assistant profile, Security, Long-lived access tokens.')}<input type="password" data-path="ha.token" value="${esc(C.ha.token)}" ${C.env?.ha_token ? 'disabled' : ''}>${C.env?.ha_token ? '<span class="hint">set by the container’s HA_TOKEN</span>' : ''}</label></div>
-      <label class="check" style="margin-top:8px"><input type="checkbox" data-path="ha.verify_ssl" ${C.ha.verify_ssl ? 'checked' : ''}> Verify TLS certificate</label>
+      <label class="check adv" style="margin-top:8px"><input type="checkbox" data-path="ha.verify_ssl" ${C.ha.verify_ssl ? 'checked' : ''}> Verify TLS certificate</label>
       <p class="hint">${S.status.ha.connected ? 'Connected to Home Assistant ' + esc(S.status.ha.version) + '.' : 'Not connected: ' + esc(S.status.ha.error || '') + '. The entity lists fill once it is.'}</p>`)}
     ${group('The proxies and this page', `<div class="fields wide">
-      <label class="field">${lab('API token', 'Asked from the proxies (as optimizer_token) and from this page. Without one, anyone on your network can change these settings.')}<input type="password" data-path="api_token" value="${esc(C.api_token)}" placeholder="none"></label>
+      <label class="field adv">${lab('API token', 'Asked from the proxies (as optimizer_token) and from this page. Without one, anyone on your network can change these settings.')}<input type="password" data-path="api_token" value="${esc(C.api_token)}" placeholder="none"></label>
       <label class="field">${lab('Address for the proxies', 'Set each proxy to auto, with this as its optimizer_url.')}<input readonly value="${esc(optimizerUrl)}" onclick="this.select()"></label></div>
       ${C.api_token ? '' : '<p class="hint">No API token set: anyone on your network can change these settings.</p>'}`)}
     ${group('Shadow mode', `<label class="check"><input type="checkbox" data-path="shadow" ${C.shadow ? 'checked' : ''}> Plan and show, but let the proxies’ own thermostats decide</label>
-      <details class="set-more"><summary>Watching beside another automation</summary>
+      <details class="set-more adv"><summary>Watching beside another automation</summary>
       <div class="set-rows">${L.units.map((u, i) => {
         const first = L.units.findIndex(v => v.zone === u.zone) === i;
         return `<div class="set-row"><b>${esc(u.name)}</b>
@@ -1414,8 +1464,8 @@ pages.settings = async () => {
   </div>`);
 
   // Rooms & units: a table (each setting in its column) on a wide screen, a block per row on a phone
-  const head = cols => `<thead><tr>${cols.map(([t, i]) => `<th>${lab(t, i)}</th>`).join('')}</tr></thead>`;
-  const cell = (label, info, body) => `<td><span class="cell-lab">${lab(label, info)}</span>${body}</td>`;
+  const head = cols => `<thead><tr>${cols.map(([t, i, adv]) => `<th${adv ? ' class="adv"' : ''}>${lab(t, i)}</th>`).join('')}</tr></thead>`;
+  const cell = (label, info, body, adv) => `<td${adv ? ' class="adv"' : ''}><span class="cell-lab">${lab(label, info)}</span>${body}</td>`;
   const I = {
     thermo: 'The room’s air temperature.',
     windows: 'Open, they let heat out (the model knows how much), and the units in the room stay off.',
@@ -1425,7 +1475,7 @@ pages.settings = async () => {
     device: 'The device under the proxy: an AC’s own climate entity (its history tells the model what the unit did), or a heater’s switch or plug.',
     fans: 'For an AC: the device’s fan modes the proxy uses (its source_fan_modes), quietest first, comma separated; level 0 is the first. Empty: the list the proxy sends. For a heater: its plug’s energy (kWh) or power (W), what it draws.',
   };
-  let rooms = `<div class="table-wrap"><table class="set-table rooms">${head([['Room'], ['Thermometer', I.thermo], ['Window and door sensors', I.windows], ['Windows face', I.facades], ['Names in calendar events', I.aliases]])}<tbody>`;
+  let rooms = `<div class="table-wrap"><table class="set-table rooms">${head([['Room'], ['Thermometer', I.thermo], ['Window and door sensors', I.windows], ['Windows face', I.facades, true], ['Names in calendar events', I.aliases, true]])}<tbody>`;
   for (const z of L.zones) {
     M.zones[z.id] = M.zones[z.id] || {};
     const fac = z.facades || [];
@@ -1436,15 +1486,15 @@ pages.settings = async () => {
       ${cell('Names in calendar events', I.aliases, `<input data-alias="${z.id}" value="${esc((z.aliases || []).join(', '))}" placeholder="${esc({ office: 'Büro', bedroom: 'Schlafzimmer', living: 'Wohnzimmer, Küche', bath: 'Bad', hall: 'Flur' }[z.id] || 'more names')}">`)}</tr>`;
   }
   rooms += `</tbody></table></div>`;
-  let units = `<div class="table-wrap"><table class="set-table units">${head([['Unit'], ['Proxy', I.proxy], ['Device under the proxy', I.device], ['Fan modes, quietest first / heater power', I.fans]])}<tbody>`;
+  let units = `<div class="table-wrap"><table class="set-table units">${head([['Unit'], ['Proxy', I.proxy], ['Device under the proxy', I.device], ['Fan modes, quietest first / heater power', I.fans, true]])}<tbody>`;
   for (const u of L.units) {
     M.units[u.id] = M.units[u.id] || {};
     units += `<tr><th scope="row">${esc(u.name)}<div class="hint">${u.kind === 'ac' ? u.levels + ' fan levels' : 'heater'}</div></th>
       ${cell('Proxy', I.proxy, entitySelect(`mapping.units.${u.id}.proxy`, 'climate', M.units[u.id].proxy || ''))}
       ${cell('Device under the proxy', I.device, entitySelect(`mapping.units.${u.id}.source`, u.kind === 'ac' ? 'climate' : 'switch', M.units[u.id].source || ''))}
       ${u.kind === 'ac'
-        ? cell('Fan modes, quietest first', I.fans, `<input data-path="mapping.units.${u.id}.fan_modes" data-list="1" data-fan-for="${u.id}" value="${esc((M.units[u.id].fan_modes || []).join(', '))}"><div class="hint" data-fan-hint="${u.id}"></div>`)
-        : cell('Energy (kWh) or power (W)', I.fans, entitySelect(`mapping.units.${u.id}.power`, 'power', M.units[u.id].power || ''))}</tr>`;
+        ? cell('Fan modes, quietest first', I.fans, `<input data-path="mapping.units.${u.id}.fan_modes" data-list="1" data-fan-for="${u.id}" value="${esc((M.units[u.id].fan_modes || []).join(', '))}"><div class="hint" data-fan-hint="${u.id}"></div>`, true)
+        : cell('Energy (kWh) or power (W)', I.fans, entitySelect(`mapping.units.${u.id}.power`, 'power', M.units[u.id].power || ''), true)}</tr>`;
   }
   units += `</tbody></table></div>`;
   html += section('rooms', `<div class="card">${group('Rooms', rooms)}</div><div class="card">${group('Units', units)}</div>`);
@@ -1453,15 +1503,15 @@ pages.settings = async () => {
   html += section('power', `<div class="card">
     ${group('Outside', `<div class="fields wide">
       ${field('Outdoor thermometer', 'mapping.outdoor', 'temp', 'Best one in the shade: one in the sun reads high in the afternoon (on a south balcony up to 5 K), and the model takes that for warm weather. Without one, the weather entity’s temperature is used.')}
-      ${field('Outdoor unit’s thermometer', 'mapping.outdoor_unit', 'temp', 'The outdoor unit’s own, if Home Assistant has it: it reports only while the unit runs. Then, once the unit has run a few minutes, its reading is the outside temperature (less what its own air adds, learned against the thermometer above in the dark); otherwise the thermometer above, less what the sun adds to it (learned where both read in daylight). Learned at each training; until there is enough of both, the thermometer above as it is.')}
+      ${field('Outdoor unit’s thermometer', 'mapping.outdoor_unit', 'temp', 'The outdoor unit’s own, if Home Assistant has it: it reports only while the unit runs. Then, once the unit has run a few minutes, its reading is the outside temperature (less what its own air adds, learned against the thermometer above in the dark); otherwise the thermometer above, less what the sun adds to it (learned where both read in daylight). Learned at each training; until there is enough of both, the thermometer above as it is.', true)}
       ${field('Weather (forecast)', 'mapping.weather', 'weather', 'For the hours ahead: the outdoor temperature and the clouds, from which the sun on each side of the apartment is reckoned.')}
-      <label class="field">${lab('Latitude', 'For the sun’s path. Empty: Home Assistant’s.')}<input type="number" step="0.1" id="lat" value="${C.location?.lat ?? ''}"></label>
-      <label class="field">${lab('Longitude', 'For the sun’s path. Empty: Home Assistant’s.')}<input type="number" step="0.1" id="lon" value="${C.location?.lon ?? ''}"></label></div>`)}
+      <label class="field adv">${lab('Latitude', 'For the sun’s path. Empty: Home Assistant’s.')}<input type="number" step="0.1" id="lat" value="${C.location?.lat ?? ''}"></label>
+      <label class="field adv">${lab('Longitude', 'For the sun’s path. Empty: Home Assistant’s.')}<input type="number" step="0.1" id="lon" value="${C.location?.lon ?? ''}"></label></div>`)}
     ${group('Power', `<div class="fields wide">
       ${field('Phase with the outdoor unit', 'mapping.phase', 'power', 'What the outdoor unit draws is learned from this phase: energy (kWh) or power (W). An energy meter is better where there is one: the power over each five minutes comes from the difference of its readings, which counts everything; a power sensor’s reports miss what happens between them.')}
-      ${multi('On that phase, metered on their own', 'mapping.phase_subtract', 'power', 'Loads on the same phase with a meter of their own (a plug): taken off it, so less of what is not the units is left.')}
-      ${multi('Other phases', 'mapping.phases_other', 'power', 'For the whole household (tariffs compared) and to tell three-phase car charging, which is left out of the power fit.')}
-      ${field('Car charger (optional)', 'mapping.car', 'power', 'What the car draws, left out of the power fit.')}</div>`)}
+      ${multi('On that phase, metered on their own', 'mapping.phase_subtract', 'power', 'Loads on the same phase with a meter of their own (a plug): taken off it, so less of what is not the units is left.', true)}
+      ${multi('Other phases', 'mapping.phases_other', 'power', 'For the whole household (tariffs compared) and to tell three-phase car charging, which is left out of the power fit.', true)}
+      ${field('Car charger (optional)', 'mapping.car', 'power', 'What the car draws, left out of the power fit.', true)}</div>`)}
   </div>`);
 
   // Prices
@@ -1469,7 +1519,7 @@ pages.settings = async () => {
   html += section('prices', `<div class="card">
     ${group('Where prices come from', `<div class="fields wide">
       <label class="field">${lab('Prices from', 'tibber_prices: the get_price action of the Tibber Prices integration. A sensor’s attributes: any list of entries with a start time and a price (Nord Pool, EPEX Spot, Tibber); cents are recognised. A fixed tariff: below.')}<select data-path="prices.source" id="price-src"><option value="tibber_prices" ${src === 'tibber_prices' ? 'selected' : ''}>tibber_prices.get_price</option><option value="attributes" ${src === 'attributes' ? 'selected' : ''}>a sensor's attributes</option><option value="fixed" ${src === 'fixed' ? 'selected' : ''}>a fixed tariff</option></select></label>
-      <label class="field" data-when-src="tibber_prices">${lab('tibber_prices entry id', 'Only if the Tibber Prices integration is set up more than once.')}<input data-path="prices.entry_id" value="${esc(C.prices.entry_id || '')}" placeholder="only if several"></label>
+      <label class="field adv" data-when-src="tibber_prices">${lab('tibber_prices entry id', 'Only if the Tibber Prices integration is set up more than once.')}<input data-path="prices.entry_id" value="${esc(C.prices.entry_id || '')}" placeholder="only if several"></label>
       ${field('Price sensor', 'prices.sensor', 'price', 'With "a sensor’s attributes", the sensor listing the prices. Also recorded, for the price history.')}</div>`)}
     <div data-when-src="fixed">${group('Fixed tariff', `<div class="fields"><label class="field">${lab('Price (€/kWh)', 'Whenever none of the times below holds.')}<input type="number" step="0.001" data-path="prices.fixed_price" value="${C.prices.fixed_price ?? 0.3}"></label></div>
       <div class="table-wrap"><table id="tariff"><tr><th>From</th><th>To</th><th>€/kWh</th><th>Days (none: every day)</th><th></th></tr>
@@ -1479,24 +1529,40 @@ pages.settings = async () => {
 
   // Planning
   const st = C.settings;
+  const preset = presetOf(st);
   html += section('planning', `<div class="card">
-    ${PLAN_GROUPS().map(([title, rows]) => group(title, `<div class="fields">${rows.map(([k, label, step, info]) => numIn(label, `settings.${k}`, step, info)).join('')}
+    ${group('Planning precision', `<div class="fields"><label class="field">${lab('How exactly to plan', 'Quick: each unit decided on or off for the next quarter of an hour, a plan in seconds. Balanced: for the next hour. Thorough: for the next two and a half hours, in finer steps; plans take longer (the History page shows how long). In the advanced view, the numbers each sets.')}
+      <select id="plan-preset">${Object.entries(PLAN_PRESETS).map(([k, p]) => `<option value="${k}" ${k === preset ? 'selected' : ''}>${p.name}</option>`).join('')}<option value="custom" ${preset === 'custom' ? 'selected' : ''} disabled>Own values</option></select></label></div>`)}
+    ${PLAN_GROUPS().map(([title, rows]) => group(title, `<div class="fields">${rows.map(([k, label, step, info]) => numIn(label, `settings.${k}`, step, info, '', true)).join('')}
       ${title === 'How exactly, and when' ? `<label class="check span-all"><input type="checkbox" data-path="settings.warm_start" ${st.warm_start !== false ? 'checked' : ''}> Start each solve from the last plan${infoBtn('Each solve starts from the plan before, moved on five minutes, so it has a good plan from the first moment and looks only for a better one; with the stop above, that is what makes it quick. Not after an override or a run asked for, nor from a plan older than a quarter of an hour: those start afresh. On the History page each solve says whether it started from the last plan.')}</label>
       <div class="steps-sum" id="steps-sum" aria-live="polite"></div>` : ''}
-      ${title === 'Heating or cooling' ? `<label class="field">${lab('Season', 'auto: heating or cooling as the coming day needs (see the two temperatures); heat or cool: only that.')}<select data-path="settings.season">${['auto', 'heat', 'cool'].map(v => `<option ${st.season === v ? 'selected' : ''}>${v}</option>`).join('')}</select></label>` : ''}</div>`)).join('')}
-    ${group('Corrections', `<label class="check"><input type="checkbox" data-path="settings.plan_correction" ${st.plan_correction !== false ? 'checked' : ''}> Correct the plans by what the model kept getting wrong</label>`, 'Every five minutes the model is run again over the last hour with what the units really did, and held against the thermometers; what it keeps missing a room by goes into the plans as heat the room gains or loses beyond the model. The Model page shows it per room.')}
+      ${title === 'Heating or cooling' ? `<label class="field">${lab('Season', 'auto: heating or cooling as the coming day needs (see the two temperatures); heat or cool: only that.')}<select data-path="settings.season">${['auto', 'heat', 'cool'].map(v => `<option ${st.season === v ? 'selected' : ''}>${v}</option>`).join('')}</select></label>` : ''}</div>`, undefined, title !== 'Heating or cooling')).join('')}
+    ${group('Corrections', `<label class="check"><input type="checkbox" data-path="settings.plan_correction" ${st.plan_correction !== false ? 'checked' : ''}> Correct the plans by what the model kept getting wrong</label>
+      <div class="fields" style="margin-top:8px">
+        ${numIn('At most this extra heat per room (kW)', 'settings.correction_limit_kw', 0.05, 'However much the model misses a room by, no more heat than this either way goes into the plans for it.')}
+        ${numIn('A miss taken up within about (h)', 'settings.correction_take_up_h', 0.1, 'How fast what the model keeps missing goes into the plans: shorter follows a change sooner, and a passing miss too.')}
+        ${numIn('Fading by half once the misses stop (h)', 'settings.correction_half_life_h', 1, 'When the model stops missing a room, the correction fades away: by half in this long.')}</div>`, 'Every five minutes the model is run again over the last hour with what the units really did, and held against the thermometers; what it keeps missing a room by goes into the plans as heat the room gains or loses beyond the model. The Model page shows it per room.', true)}
   </div>`);
 
   // Model & data
   html += section('model', `<div class="card">
     ${group('Training', `<div class="fields">
       ${numIn('Retrain every night at (hour)', 'retrain_hour', 1, 'The model is fitted anew every night at this hour, from the history below.', 'min="0" max="23"')}
-      ${numIn('History kept and trained on (days)', 'history_days', 1, 'How many days are kept, trained on and shown.', 'min="3" max="365"')}</div>`)}
+      ${numIn('History kept and trained on (days)', 'history_days', 1, 'How many days are kept, trained on and shown.', 'min="3" max="365"')}
+      ${numIn('Models kept to go back to', 'settings.models_kept', 1, 'The last trained models, listed on the Model page to plan with one of them again.', 'min="1" max="50"', true)}
+      ${numIn('Share of days to check the model on', 'settings.check_share', 0.05, 'Of the whole days, the latest this share are held back: the model is learned without them and checked on them, then learned again with them.', 'min="0.1" max="0.5"', true)}
+      ${numIn('Training effort (model runs at most)', 'settings.training_effort', 10, 'How many times at most training runs the model over the days while fitting it. More: slower (on a small computer, minutes), sometimes a little better.', 'min="20" max="300"', true)}
+      ${numIn('After a change of power control, days before training on them alone', 'settings.power_min_days', 1, 'After a proxy goes over to setpoint power control, its levels mean something else: once there are this many days of it, training uses only those.', 'min="1" max="14"', true)}
+      ${numIn('Left out after a time not to train on (h)', 'settings.exclude_after_h', 1, 'The heat a gas heating left in walls and floors fades: this long after each time below is left out too.', 'min="0" max="48"', true)}</div>`)}
     ${group('Not to train on', `<div class="table-wrap"><table id="excl"><tr><th>From</th><th>To</th><th>Why</th><th></th></tr>
         ${(C.train_exclude || []).map(exclRow).join('')}</table></div>
       <button id="excl-add" type="button">Add a time not to train on</button>`, 'Times when something heated or cooled the rooms that the model does not know of (the gas heating, a fan heater, a party): left out of training, and six hours after each too, while the heat it left in walls and floors fades. Retrain on the Model page afterwards.')}
-    ${group('Import', `<div class="row"><label class="field">${lab('Load an export', 'The browser snippet’s export or a diagnostics file: its history goes into the store, for training on more days than Home Assistant’s recorder keeps.')}<input type="file" id="import-file" accept=".json,.gz,application/json,application/gzip"></label><span id="import-msg" class="hint"></span></div>`)}
-    <details class="set-more"><summary>Layout (advanced)</summary><p class="hint">Rooms, how they connect, and which units heat them, as JSON. Changing it means retraining.</p>
+    ${group('Defrost detection', `<div class="fields">
+      ${numIn('The phase drops below (share of before)', 'settings.defrost_drop', 0.05, 'With an AC unit heating, the outdoor unit’s phase falling below this share of what it drew the ten minutes before…', 'min="0.1" max="0.9"')}
+      ${numIn('…and back within (min)', 'settings.defrost_max_min', 1, 'Longer than this is the units easing off, not defrosting.', 'min="3" max="60"')}
+      ${numIn('Having drawn at least (kW)', 'settings.defrost_min_kw', 0.1, 'What the phase drew before, at least: a unit easing off at a trickle is no defrost.', 'min="0.1" max="5"')}</div>`, 'How the Model page finds the outdoor unit’s defrosts in what its phase draws. Not planned with yet.', true)}
+    ${group('Import', `<div class="row"><label class="field">${lab('Load an export', 'The browser snippet’s export or a diagnostics file: its history goes into the store, for training on more days than Home Assistant’s recorder keeps.')}<input type="file" id="import-file" accept=".json,.gz,application/json,application/gzip"></label><span id="import-msg" class="hint"></span></div>`, undefined, true)}
+    <details class="set-more adv"><summary>Layout</summary><p class="hint">Rooms, how they connect, and which units heat them, as JSON. Changing it means retraining.</p>
       <textarea id="layout-json" rows="14">${esc(JSON.stringify(C.layout, null, 2))}</textarea></details>
   </div>`);
 
@@ -1523,6 +1589,18 @@ pages.settings = async () => {
   };
   stepInputs.forEach(k => root.querySelector(`[data-path="settings.${k}"]`)?.addEventListener('input', showSteps));
   showSteps();
+  // the precision chosen sets its numbers; numbers set by hand: "own values"
+  const presetSel = $('#plan-preset');
+  const presetInput = k => root.querySelector(`[data-path="settings.${k}"]`);
+  presetSel.onchange = () => {
+    const p = PLAN_PRESETS[presetSel.value];
+    if (!p) return;
+    for (const k of PRESET_KEYS) { const i = presetInput(k); if (i) i.value = p[k]; }
+    showSteps();
+  };
+  PRESET_KEYS.forEach(k => presetInput(k)?.addEventListener('input', () => {
+    presetSel.value = presetOf(Object.fromEntries(PRESET_KEYS.map(x => [x, presetInput(x)?.value])));
+  }));
   const showSrc = () => root.querySelectorAll('[data-when-src]').forEach(el => { el.hidden = el.dataset.whenSrc !== $('#price-src').value; });
   $('#price-src').addEventListener('change', showSrc);
   showSrc();

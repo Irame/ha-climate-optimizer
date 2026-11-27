@@ -267,3 +267,9 @@ button:disabled { opacity: 0.5; cursor: default; }
 .fields .span-all { grid-column: 1 / -1; }
 .away-msg { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .away-row { margin: 0 0 8px; }
+/* simple and advanced: what only the advanced shows, and what only the simple */
+body.simple .adv { display: none !important; }
+body:not(.simple) .simple-only { display: none !important; }
+.mode-switch .chip { padding: 3px 10px; }
+.fn-line { padding: 4px 0; border-bottom: 1px solid var(--border); }
+.fn-line:last-of-type { border-bottom: 0; }

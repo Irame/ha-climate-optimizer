@@ -137,6 +137,8 @@ automation:
       - action: rest_command.climate_windows_later
 ```
 
+**Simple and Advanced.** The page starts simple: Settings shows what a setup needs (Home Assistant, the rooms' thermometers and windows, the proxies, outside, prices, how exactly to plan as one choice, Quick, Balanced or Thorough), the Model page its main figures, the Comfort page each comfort function in a sentence. "Advanced" in the header shows every setting and figure, among them the limits of overrides, how plans are corrected, fan level timing, training and defrost detection; the choice is kept per browser.
+
 **Overrides.** Two kinds, from the dashboard (Override… and Run… on each card), from Home Assistant, or for a room also from the calendar (`Wohnzimmer: 23 °C`):
 
 - *A room to a temperature*: as soon as it can, or by a time ("warm by 18:00", heated ahead when that is cheapest). Then back to the plan once reached, or held for a while or until a time. The target has its way: being under it costs more than electricity, at any price, and rule and calendar lockouts don't keep the room's units off meanwhile (an open window and a proxy that is off still do). One not reached in 12 hours is dropped.
