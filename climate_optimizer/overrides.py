@@ -46,6 +46,7 @@ class Override:
     unit: str | None = None  # run
     end: int | None = None
     source: str = "ui"
+    max_level: int | None = None  # no higher fan level meanwhile (0: the quietest), the room's units for a target
 
     @property
     def start(self) -> int:
@@ -140,21 +141,22 @@ class Overrides:
 
     @_locked
     def add_target(self, zone: str, target: float, now_ms: float, temp_now: float | None, ready_at: int | None = None,
-                   hold_min: float = 0.0, until: int | None = None, source: str = "ui") -> Override:
+                   hold_min: float = 0.0, until: int | None = None, source: str = "ui", max_level: int | None = None) -> Override:
         """One per room: a new one replaces the one before."""
         if ready_at is not None and ready_at <= now_ms:
             ready_at = None
         direction = "down" if temp_now is not None and np.isfinite(temp_now) and temp_now > target + REACHED_K else "up"
         o = Override(id=uuid.uuid4().hex[:8], kind="target", created=int(now_ms), zone=zone, target=float(target),
-                     direction=direction, ready_at=ready_at, hold_min=float(hold_min or 0.0), until=until, source=source)
+                     direction=direction, ready_at=ready_at, hold_min=float(hold_min or 0.0), until=until, source=source,
+                     max_level=max_level)
         self.items = [x for x in self.items if not (x.kind == "target" and x.zone == zone)] + [o]
         self.save()
         return o
 
     @_locked
-    def add_run(self, unit: str, minutes: float, now_ms: float, source: str = "ui") -> Override:
+    def add_run(self, unit: str, minutes: float, now_ms: float, source: str = "ui", max_level: int | None = None) -> Override:
         o = Override(id=uuid.uuid4().hex[:8], kind="run", created=int(now_ms), unit=unit,
-                     end=int(now_ms + minutes * MIN), source=source)
+                     end=int(now_ms + minutes * MIN), source=source, max_level=max_level)
         self.items = [x for x in self.items if not (x.kind == "run" and x.unit == unit)] + [o]
         self.save()
         return o
@@ -203,11 +205,11 @@ class Overrides:
         for o in self.items:
             if o.kind != "target":
                 continue
-            end = o.ends_at()
+            end = self.plan_end(o, now_ms)
             out.append({"action": "target", "zones": [o.zone], "target": o.target, "function": f"override-{o.direction}",
                         "units": [u.id for u in layout.units if u.zone == o.zone],
                         "start": datetime.fromtimestamp(max(o.start, now_ms - MIN) / 1000, tz),
-                        "end": datetime.fromtimestamp((end if end is not None else now_ms + FAR) / 1000, tz),
+                        "end": datetime.fromtimestamp(end / 1000, tz),
                         "name": f"Override {o.target:g} °C", "priority": 20_000, "calendar": False})
         return out
 
@@ -221,6 +223,33 @@ class Overrides:
         for o in runs:
             f = np.maximum(f, np.clip((np.minimum(b, o.end) - np.maximum(a, o.created)) / (b - a), 0.0, 1.0))
         return f if f.any() else None
+
+    def _capping(self, unit: str, zone: str | None):
+        return [o for o in self.items if o.max_level is not None
+                and ((o.kind == "run" and o.unit == unit) or (o.kind == "target" and zone is not None and o.zone == zone))]
+
+    def caps(self, unit: str, zone: str | None, t: np.ndarray, now_ms: float) -> np.ndarray:
+        """Per plan step, the highest fan level an override allows the unit (nan: no say): a run's
+        over its time, a room's target's over the time it holds, as the plan has it."""
+        a, b = t[:-1].astype(float), t[1:].astype(float)
+        out = np.full(len(a), np.nan)
+        for o in self._capping(unit, zone):
+            s0 = o.created if o.kind == "run" else max(o.start, now_ms - MIN)
+            s1 = o.end if o.kind == "run" else self.plan_end(o, now_ms)
+            over = (b > s0) & (a < s1)
+            out[over] = np.fmin(out[over], float(o.max_level))
+        return out
+
+    def cap_now(self, unit: str, zone: str | None, now_ms: float) -> int | None:
+        """The highest fan level an override allows the unit now, if one says."""
+        caps = [o.max_level for o in self._capping(unit, zone)
+                if (o.created - MIN <= now_ms < (o.end or 0) if o.kind == "run" else o.start <= now_ms)]
+        return min(caps) if caps else None
+
+    def plan_end(self, o: Override, now_ms: float) -> float:
+        """Until when the plan holds a room's target: when it ends, if known yet."""
+        end = o.ends_at()
+        return end if end is not None else now_ms + FAR
 
     def next_change(self, now_ms: float) -> float | None:
         """The next moment an override ends by the clock (a run's end, an until)."""

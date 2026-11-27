@@ -262,7 +262,9 @@ def create_app(service: Service | None = None, data_dir: Path | None = None) -> 
         """{zone, target, at?, hold_min?, until?}: the room at target °C, now or by 'at',
         held hold_min after or until 'until'. {unit, run_min, toggle?}: the unit runs
         that long whatever the temperature; with toggle, a run going on is ended instead.
-        Rooms and units by id, name, German name, alias, or one of their entities."""
+        Either with max_level: no higher fan level meanwhile (0 the quietest, or the level's
+        name, "low" or "+2 K"). Rooms and units by id, name, German name, alias, or one of
+        their entities."""
         from .overrides import find_unit, find_zone, parse_time
         s = svc()
         p = s.planner
@@ -281,7 +283,8 @@ def create_app(service: Service | None = None, data_dir: Path | None = None) -> 
                 minutes = float(body.get("run_min") or 15)
                 if not 1 <= minutes <= 240:
                     raise ValueError("run_min: 1 to 240 minutes")
-                o = await p.add_override("run", now, unit=uid, minutes=minutes, source=body.get("source", "api"))
+                o = await p.add_override("run", now, unit=uid, minutes=minutes, source=body.get("source", "api"),
+                                         max_level=level_of(body.get("max_level"), [uid], layout, p.mapping()))
             else:
                 zid = find_zone(layout, cfg.mapping, body.get("zone"))
                 if zid is None:
@@ -297,7 +300,9 @@ def create_app(service: Service | None = None, data_dir: Path | None = None) -> 
                 if not 0 <= hold <= 24 * 60:
                     raise ValueError("hold_min: 0 to 1440")
                 o = await p.add_override("target", now, zone=zid, target=target, ready_at=ready, hold_min=hold,
-                                         until=until, source=body.get("source", "api"))
+                                         until=until, source=body.get("source", "api"),
+                                         max_level=level_of(body.get("max_level"), [u.id for u in layout.units if u.zone == zid],
+                                                            layout, p.mapping()))
         except (KeyError, TypeError, ValueError) as e:
             raise HTTPException(422, str(e) if not isinstance(e, KeyError) else f"missing {e}")
         return _json(o.to_dict())
@@ -550,6 +555,26 @@ def create_app(service: Service | None = None, data_dir: Path | None = None) -> 
             return FileResponse(WEB / "index.html")
 
     return app
+
+
+def level_of(v, unit_ids: list[str], layout, mapping: dict) -> int | None:
+    """A fan level asked for: its number (0 the quietest) or its name, as the units have it."""
+    if v is None or v == "":
+        return None
+    acs = [u for u in layout.units if u.id in unit_ids and u.kind == "ac"]
+    if not acs:
+        raise ValueError("max_level: no AC unit there")
+    top = max(u.levels for u in acs) - 1
+    if isinstance(v, (int, float)) or str(v).strip().lstrip("-").isdigit():
+        n = int(v)
+    else:
+        modes = [str(x).lower() for x in ((mapping.get("units") or {}).get(acs[0].id) or {}).get("fan_modes") or []]
+        if str(v).strip().lower() not in modes:
+            raise ValueError(f"max_level: no level {v!r}" + (f" ({', '.join(modes)})" if modes else ""))
+        n = modes.index(str(v).strip().lower())
+    if not 0 <= n <= top:
+        raise ValueError(f"max_level: 0 to {top}")
+    return n
 
 
 def _to_ms(v):

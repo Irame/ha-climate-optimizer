@@ -213,7 +213,7 @@ pages.dashboard = async (redraw) => {
     const zo = ovs.find(o => o.kind === 'target' && o.zone === u.zone);
     const ru = ovs.find(o => o.kind === 'run' && o.unit === u.id);
     const ovLine = [zo ? `<span class="badge on">${esc(overrideText(zo))}<button class="x" data-ov-cancel="${zo.id}" title="Cancel">×</button></span>` : '',
-      ru ? `<span class="badge on">running until ${fmtTime(ru.end, S.tz)}<button class="x" data-ov-cancel="${ru.id}" title="Stop">×</button></span>` : ''].join(' ');
+      ru ? `<span class="badge on">running until ${fmtTime(ru.end, S.tz)}${levelText(ru)}<button class="x" data-ov-cancel="${ru.id}" title="Stop">×</button></span>` : ''].join(' ');
     html += `<div class="card unit-card">
       <div class="top"><span class="name"><i style="background:${zoneColor(u.zone)}"></i>${esc(u.name)}</span>${state}</div>
       <div class="temp">${num(Number.isFinite(z.temperature) ? z.temperature : z.last_reading?.[1], 1)} °C<small>${!Number.isFinite(z.temperature) && z.last_reading ? `last reading ${fmtTime(z.last_reading[0], S.tz)} · ` : ''}${comfort !== undefined ? `comfort ${num(comfort, 1)} °C` : 'no comfort cost'}</small></div>
@@ -313,7 +313,12 @@ function overrideText(o) {
   if (o.reached) return `${t} · reached, held until ${fmtTime(o.ends_at, S.tz)}`;
   const by = o.ready_at ? ` by ${fmtTime(o.ready_at, S.tz)}` : '';
   const then = o.until ? `, held until ${fmtTime(o.until, S.tz)}` : o.hold_min ? `, then held ${o.hold_min >= 60 ? num(o.hold_min / 60, 1) + ' h' : num(o.hold_min, 0) + ' min'}` : ', then back to the plan';
-  return t + by + then;
+  return t + by + then + levelText(o);
+}
+function levelText(o) {
+  if (o.max_level === null || o.max_level === undefined) return '';
+  const uid = o.unit || S.config.layout.units.find(u => u.zone === o.zone && u.kind === 'ac')?.id;
+  return ` · fan at most ${esc(fanModes(uid)[o.max_level] ?? 'level ' + o.max_level)}`;
 }
 function afterOverride() {
   // the plan follows in a moment: show the override now, the plan when it is there
@@ -330,6 +335,15 @@ function dialog(html) {
   d.showModal();
   return d;
 }
+// a select of the fan levels the units allow, for "no higher than" (empty: any)
+function levelSelect(unitIds) {
+  const ac = S.config.layout.units.filter(u => unitIds.includes(u.id) && u.kind === 'ac');
+  if (!ac.length) return '';
+  const names = fanModes(ac[0].id);
+  const n = Math.max(...ac.map(u => u.levels));
+  return `<label class="field">Fan level at most<select name="max_level"><option value="">any</option>${Array.from({ length: n }, (_, i) =>
+    `<option value="${i}">${esc(names[i] ?? 'level ' + i)}</option>`).join('')}</select></label>`;
+}
 function overrideDialog(zone, unit) {
   const z = S.config.layout.zones.find(x => x.id === zone);
   const cur = S.status.zones?.[zone]?.temperature;
@@ -342,6 +356,7 @@ function overrideDialog(zone, unit) {
       <label class="field" data-show="at" hidden>By<input type="time" name="at"></label>
       <label class="field">Then<select name="hold"><option value="0">back to the plan once reached</option><option value="30">hold 30 min</option><option value="60">hold 1 h</option><option value="120">hold 2 h</option><option value="240">hold 4 h</option><option value="until">hold until …</option></select></label>
       <label class="field" data-show="until" hidden>Until<input type="time" name="until"></label>
+      ${levelSelect(S.config.layout.units.filter(u => u.zone === zone).map(u => u.id))}
     </div>
     <p class="hint">${Number.isFinite(cur) ? `Now ${num(cur, 1)} °C. ` : ''}The plan reaches it whatever electricity costs, and keeps rules and calendar lockouts from stopping the units here; with a time it heats ahead when that is cheapest.</p>
     <div class="row" style="justify-content:flex-end;gap:8px"><span class="hint" data-msg></span><button type="button" data-close>Cancel</button><button class="primary" value="ok">Start</button></div></form>`);
@@ -356,6 +371,7 @@ function overrideDialog(zone, unit) {
     const body = { zone, target: +f.target.value, source: 'ui' };
     if (f.when.value === 'at') body.at = f.at.value;
     if (f.hold.value === 'until') body.until = f.until.value; else body.hold_min = +f.hold.value;
+    if (f.max_level?.value) body.max_level = +f.max_level.value;
     try {
       await api('overrides', { method: 'POST', body: JSON.stringify(body) });
       d.close();
@@ -367,11 +383,13 @@ function runDialog(unit) {
   const u = S.config.layout.units.find(x => x.id === unit);
   const d = dialog(`<h3 style="margin-top:0">Run ${esc(u?.name || unit)}</h3>
     <p class="hint">On at once and for this long, whatever the temperature; then back to the plan.</p>
+    ${levelSelect([unit]) ? `<form class="fields" style="margin-bottom:10px">${levelSelect([unit])}</form>` : ''}
     <div class="row" style="gap:8px;flex-wrap:wrap">${[10, 15, 30, 60].map(m => `<button class="${m === 15 ? 'primary' : ''}" data-min="${m}">${m} min</button>`).join('')}</div>
     <div class="row" style="justify-content:flex-end;gap:8px;margin-top:12px"><span class="hint" data-msg></span><button data-close>Cancel</button></div>`);
   d.querySelectorAll('[data-min]').forEach(b => b.onclick = async () => {
     try {
-      await api('overrides', { method: 'POST', body: JSON.stringify({ unit, run_min: +b.dataset.min, source: 'ui' }) });
+      const lv = d.querySelector('[name=max_level]')?.value;
+      await api('overrides', { method: 'POST', body: JSON.stringify({ unit, run_min: +b.dataset.min, source: 'ui', ...(lv ? { max_level: +lv } : {}) }) });
       d.close();
       afterOverride();
     } catch (err) { d.querySelector('[data-msg]').textContent = err.message; }

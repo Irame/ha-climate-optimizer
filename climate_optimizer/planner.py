@@ -668,6 +668,7 @@ class Planner:
             if u.id in uncontrolled and self.overrides.run_for(u.id, now_ms):
                 info["notes"].append(f"{u.name} is asked to run, but {note}")
             caps = np.array([np.nan if c is None else float(c) for c in res.max_level.get(u.id, [None] * N)])
+            caps = np.fmin(caps, self.overrides.caps(u.id, u.zone, t, now_ms))  # a run's or a target's "no higher than"
             if u.kind == "ac":
                 ex = self.explore_caps(layout.units.index(u), u.levels, t, tz)
                 if ex is not None:  # trying every level: the highest allowed takes turns
@@ -1090,6 +1091,10 @@ class Planner:
         if k is not None and k < len(caps) and caps[k] is not None:
             hi = min(hi, int(caps[k]))
             lo = min(lo, hi)
+        ov = self.overrides.cap_now(uid, getattr(unit, "zone", None), time.time() * 1000)
+        if ov is not None:  # a run or a room's target asked for no higher
+            hi = min(hi, int(ov))
+            lo = min(lo, hi)
         plan = self.state.plan
         if k is not None and plan is not None and getattr(unit, "kind", "ac") == "ac":  # trying every level: its turn
             ids = [u.id for u in self.cfg.layout_obj().units]
@@ -1151,13 +1156,14 @@ class Planner:
         """A new override: planned at once, and the proxies told."""
         layout = self.cfg.layout_obj()
         if kind == "run":
-            o = self.overrides.add_run(kw["unit"], kw["minutes"], now_ms, kw.get("source", "ui"))
+            o = self.overrides.add_run(kw["unit"], kw["minutes"], now_ms, kw.get("source", "ui"), kw.get("max_level"))
             await self.poke([o.unit])  # the answer is 'on' already; the plan follows
             asyncio.create_task(self._after_change([]))
         else:
             zm = (self.cfg.mapping.get("zones") or {}).get(kw["zone"]) or {}
             o = self.overrides.add_target(kw["zone"], kw["target"], now_ms, self.live(zm.get("thermometer")),
-                                          kw.get("ready_at"), kw.get("hold_min", 0.0), kw.get("until"), kw.get("source", "ui"))
+                                          kw.get("ready_at"), kw.get("hold_min", 0.0), kw.get("until"), kw.get("source", "ui"),
+                                          kw.get("max_level"))
             asyncio.create_task(self._after_change([u.id for u in layout.units if u.zone == o.zone]))
         return o
 

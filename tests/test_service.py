@@ -393,6 +393,29 @@ def test_run_override_starts_the_heater_at_once(client):
     assert world.extra["sensor.climate_optimizer_run_bath"][0] == "off"
 
 
+def test_runs_and_targets_can_cap_the_fan_level(client):
+    """A run or a room's target at most at a fan level: the plan keeps to it, and so does the answer."""
+    svc = client.svc
+    world = svc.ha.world
+    try:
+        o = client.post("/api/overrides", json={"unit": "living", "run_min": 30, "max_level": 1}).json()
+        assert o["max_level"] == 1
+        client.post("/api/plan")
+        a = client.post("/api/v1/command", json=world.request("living")).json()
+        assert a["hvac_mode"] != "off" and a["fan_level"] <= 1
+        client.delete("/api/overrides?unit=living")
+        # a room's target, the level by number; a name the units do not have is refused
+        o = client.post("/api/overrides", json={"zone": "office", "target": 23, "max_level": 0}).json()
+        assert o["max_level"] == 0
+        assert client.post("/api/overrides", json={"zone": "office", "target": 23, "max_level": "turbo"}).status_code == 422
+        assert client.post("/api/overrides", json={"zone": "office", "target": 23, "max_level": 9}).status_code == 422
+        caps = svc.planner.overrides.caps("office", "office", np.array([o["created"], o["created"] + 300_000], float), o["created"])
+        assert caps[0] == 0
+    finally:
+        client.delete("/api/overrides?zone=office")
+        client.delete("/api/overrides?unit=living")
+
+
 def test_override_validation(client):
     assert client.post("/api/overrides", json={"zone": "Keller", "target": 22}).status_code == 422
     assert client.post("/api/overrides", json={"zone": "living", "target": 40}).status_code == 422
