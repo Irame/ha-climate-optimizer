@@ -338,6 +338,12 @@ def test_room_override_until_reached(client):
     soon = [v for x, v in zip(t, r["plan"]["share"]["living"]) if x < t[0] + 15 * 60_000]
     assert max(soon) > 0.5  # heats at once (after the compressor's pause), whatever the price
     assert world.extra["sensor.climate_optimizer_override_living"][0] == "23"
+    # held until it should be reached (and a little), not the whole plan: after it, the rules again
+    fn = r["info"]["schedule"]["function"]["living"]
+    assert fn[-1] != "override-up" and fn.count("override-up") < len(fn) / 3
+    r = client.post("/api/plan").json()  # the next plan knows from this one when it gets there
+    reach = svc.planner.overrides.reach_times(t[0], {"living": 20.0}, svc.planner.state.plan)
+    assert reach[o["id"]] < t[0] + 6 * 3.6e6
     # reached: back to the plan as it was
     world.x[zi] = 23.0
     _see(svc)

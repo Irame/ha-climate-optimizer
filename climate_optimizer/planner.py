@@ -580,8 +580,10 @@ class Planner:
         temps = {z: self.live(zmap.get(z, {}).get("thermometer")) for z in zids}
         for o, why in self.overrides.tick(now_ms, temps):
             log.info("override over: %s %s (%s)", o.kind, o.zone or o.unit, why)
+        prev = self.state.plan if self.state.plan is not None and now_ms - (self.state.created or 0) < 15 * MIN else None
+        reach = self.overrides.reach_times(now_ms, temps, prev)  # a target is held until reached, not the whole plan
         res = resolve(step_starts, step_ends, zids, [u.id for u in layout.units], cfg.defaults, cfg.rule_objs(),
-                      events + self.overrides.specs(now_ms, layout, tz))
+                      events + self.overrides.specs(now_ms, layout, tz, reach))
 
         # comfort temperatures: the proxy's target, else the configured one; an override's where it holds
         comfort, functions, proxies = {}, {}, {}
@@ -668,7 +670,7 @@ class Planner:
             if u.id in uncontrolled and self.overrides.run_for(u.id, now_ms):
                 info["notes"].append(f"{u.name} is asked to run, but {note}")
             caps = np.array([np.nan if c is None else float(c) for c in res.max_level.get(u.id, [None] * N)])
-            caps = np.fmin(caps, self.overrides.caps(u.id, u.zone, t, now_ms))  # a run's or a target's "no higher than"
+            caps = np.fmin(caps, self.overrides.caps(u.id, u.zone, t, now_ms, reach))  # a run's or a target's "no higher than"
             if u.kind == "ac":
                 ex = self.explore_caps(layout.units.index(u), u.levels, t, tz)
                 if ex is not None:  # trying every level: the highest allowed takes turns

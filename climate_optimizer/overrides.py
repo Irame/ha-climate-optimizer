@@ -29,6 +29,8 @@ MIN = 60_000
 FAR = 10 * 365 * 864e5  # "until reached": as far as the plan reaches
 REACHED_K = 0.2  # within this of the target counts as reached
 GIVE_UP_H = 12.0  # a target not reached in this long is dropped
+REACH_RATE_K_H = 1.0  # a first guess how fast a room gets there (the next plan knows better)
+REACH_MARGIN_MIN = 15.0  # the plan holds a target this much past when it should be reached
 
 
 @dataclass
@@ -198,14 +200,14 @@ class Overrides:
             self.save()
         return done
 
-    def specs(self, now_ms: float, layout: Layout, tz) -> list[dict]:
+    def specs(self, now_ms: float, layout: Layout, tz, reach: dict | None = None) -> list[dict]:
         """The room overrides as rules for resolve(): above the calendar, and the
         room's units free of lockouts while they hold."""
         out = []
         for o in self.items:
             if o.kind != "target":
                 continue
-            end = self.plan_end(o, now_ms)
+            end = self.plan_end(o, now_ms, reach)
             out.append({"action": "target", "zones": [o.zone], "target": o.target, "function": f"override-{o.direction}",
                         "units": [u.id for u in layout.units if u.zone == o.zone],
                         "start": datetime.fromtimestamp(max(o.start, now_ms - MIN) / 1000, tz),
@@ -228,14 +230,35 @@ class Overrides:
         return [o for o in self.items if o.max_level is not None
                 and ((o.kind == "run" and o.unit == unit) or (o.kind == "target" and zone is not None and o.zone == zone))]
 
-    def caps(self, unit: str, zone: str | None, t: np.ndarray, now_ms: float) -> np.ndarray:
+    def reach_times(self, now_ms: float, temps: dict[str, float], prev=None) -> dict[str, float]:
+        """When each room's target not yet reached should be (ms, by override id): where the plan
+        before has the room get there, else a first guess at REACH_RATE_K_H."""
+        out = {}
+        for o in self.items:
+            if o.kind != "target" or o.ends_at() is not None:
+                continue
+            frm = max(o.start, now_ms)
+            got = None
+            if prev is not None and o.zone in prev.temp:
+                tt, temp = np.asarray(prev.t, float), np.asarray(prev.temp[o.zone], float)
+                ok = (tt >= frm - 5 * MIN) & ((temp >= o.target - REACHED_K) if o.direction == "up" else (temp <= o.target + REACHED_K))
+                if ok.any():
+                    got = float(tt[np.flatnonzero(ok)[0]])
+            if got is None:
+                t_now = temps.get(o.zone)
+                gap = abs(o.target - t_now) if t_now is not None and np.isfinite(t_now) else 2.0
+                got = frm + float(np.clip(gap / REACH_RATE_K_H, 0.5, GIVE_UP_H)) * 3.6e6
+            out[o.id] = max(got, frm)
+        return out
+
+    def caps(self, unit: str, zone: str | None, t: np.ndarray, now_ms: float, reach: dict | None = None) -> np.ndarray:
         """Per plan step, the highest fan level an override allows the unit (nan: no say): a run's
         over its time, a room's target's over the time it holds, as the plan has it."""
         a, b = t[:-1].astype(float), t[1:].astype(float)
         out = np.full(len(a), np.nan)
         for o in self._capping(unit, zone):
             s0 = o.created if o.kind == "run" else max(o.start, now_ms - MIN)
-            s1 = o.end if o.kind == "run" else self.plan_end(o, now_ms)
+            s1 = o.end if o.kind == "run" else self.plan_end(o, now_ms, reach)
             over = (b > s0) & (a < s1)
             out[over] = np.fmin(out[over], float(o.max_level))
         return out
@@ -246,10 +269,17 @@ class Overrides:
                 if (o.created - MIN <= now_ms < (o.end or 0) if o.kind == "run" else o.start <= now_ms)]
         return min(caps) if caps else None
 
-    def plan_end(self, o: Override, now_ms: float) -> float:
-        """Until when the plan holds a room's target: when it ends, if known yet."""
+    def plan_end(self, o: Override, now_ms: float, reach: dict | None = None) -> float:
+        """Until when the plan holds a room's target: when it ends, if known yet; else a little
+        past when it should be reached (reach_times), and as long as it is to be held after.
+        Not the whole plan: after it, the room is back to its rules (the next plan, five
+        minutes on, holds it longer should it take longer)."""
         end = o.ends_at()
-        return end if end is not None else now_ms + FAR
+        if end is not None:
+            return end
+        if reach and o.id in reach:
+            return max(reach[o.id], o.start) + (o.hold_min + REACH_MARGIN_MIN) * MIN
+        return now_ms + FAR
 
     def next_change(self, now_ms: float) -> float | None:
         """The next moment an override ends by the clock (a run's end, an until)."""
