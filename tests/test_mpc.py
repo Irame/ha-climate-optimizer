@@ -541,3 +541,31 @@ def test_without_highspy_scipy_solves(monkeypatch):
     log = []
     plan = mpc.solve(problem(lambda h: 0.3), log)
     assert plan is not None and log[0][3] == "cold (no highspy)" and log[0][2] == "optimal"
+
+
+def test_a_start_that_must_not_count_does_not_end_a_solve():
+    """A plan asked for after a change starts from the plan before, but that alone may not stop
+    it early: from the best plan there is, it runs on to prove it (or to its limit)."""
+    price = lambda h: 0.30 + 0.12 * (16 <= h % 24 < 20) - 0.08 * (h % 24 < 6) + 0.02 * np.sin(h * 2.1)
+    st = dataclasses.replace(mpc.Settings(), binary_h=0.5, time_limit_s=30, stall_s=0)
+    pr = problem(price, Ta=(20.8, 18.8, 21.4, 21.8, 19.8), settings=st, t0=ms(2026, 1, 14, 13, 0))
+    best, _ = mpc.solve_mode(pr, "heat")
+    quick = dataclasses.replace(pr, settings=dataclasses.replace(st, stall_s=0.2))
+    log = []
+    mpc._solves.log = log
+    try:
+        mpc.solve_mode(quick, "heat", start=best.share, start_counts=False)
+    finally:
+        mpc._solves.log = None
+    assert log[0][3] == "warm" and log[0][2] != "stopped early", log
+
+
+def test_a_start_check_holds_the_other_units():
+    """Weighed with the other units as the plan has them: a solve of next to nothing."""
+    log = []
+    price = lambda h: 0.30 + 0.12 * (16 <= h % 24 < 20) - 0.08 * (h % 24 < 6) + 0.02 * np.sin(h * 2.1)
+    st = dataclasses.replace(mpc.Settings(), binary_h=1.0, time_limit_s=30)
+    pr = problem(price, Ta=(20.8, 18.8, 21.4, 21.8, 19.8), settings=st, t0=ms(2026, 1, 14, 13, 0))
+    mpc.solve(pr, log)
+    checks = [x for x in log if x[0].startswith("start ")]
+    assert checks and all(x[0].endswith("(others held)") for x in checks), log

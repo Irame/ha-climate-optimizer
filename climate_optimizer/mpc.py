@@ -380,7 +380,7 @@ _solves = threading.local()  # the solves of the plan under way in this thread: 
 log = logging.getLogger(__name__)
 
 
-def _milp(c, integ, lb, ub, A, lo, hi, s: Settings, start=None):
+def _milp(c, integ, lb, ub, A, lo, hi, s: Settings, start=None, start_counts: bool = True):
     """One MILP. With HiGHS's own package: from a start ((indices, values) of integer variables,
     the rest found by HiGHS), and stopped once its plan has not improved for s.stall_s (most of
     a solve's time goes into proving a plan found early the best, which within the gap asked
@@ -389,7 +389,7 @@ def _milp(c, integ, lb, ub, A, lo, hi, s: Settings, start=None):
     HiGHS's), fun, mip_gap, message, and how it started ("warm", "cold", "cold (no highspy)")."""
     if _highspy is not None:
         try:
-            return _milp_highs(c, integ, lb, ub, A, lo, hi, s, start)
+            return _milp_highs(c, integ, lb, ub, A, lo, hi, s, start, start_counts)
         except Exception:  # never no plan for want of a start or a stop
             log.exception("highspy failed: solved with scipy instead")
     res = milp(c=c, integrality=integ, bounds=Bounds(lb, ub), constraints=LinearConstraint(A, lo, hi),
@@ -401,7 +401,7 @@ def _milp(c, integ, lb, ub, A, lo, hi, s: Settings, start=None):
 WARM_SKIPS_SUBMIPS = True
 
 
-def _milp_highs(c, integ, lb, ub, A, lo, hi, s: Settings, start=None):
+def _milp_highs(c, integ, lb, ub, A, lo, hi, s: Settings, start=None, start_counts: bool = True):
     hp = _highspy
     h = hp.Highs()
     h.setOptionValue("output_flag", False)
@@ -432,8 +432,15 @@ def _milp_highs(c, integ, lb, ub, A, lo, hi, s: Settings, start=None):
                 h.setOptionValue("mip_heuristic_run_rens", False)
     if mip and s.stall_s > 0:
         last = [None]  # when the plan last improved (a start that fits counts)
+        # a plan asked for after a change (a window, an override): the plan before may no longer
+        # be the one, so its start does not count, only what is found better than it (HiGHS
+        # reports a start that fits first; one dropped makes the first found wait, which is safe)
+        skip = [how == "warm" and not start_counts]
 
         def improved(e):
+            if skip[0]:
+                skip[0] = False
+                return
             last[0] = e.data_out.running_time
 
         def stalled(e):
@@ -455,7 +462,7 @@ def _milp_highs(c, integ, lb, ub, A, lo, hi, s: Settings, start=None):
 
 def solve_mode(pr: Problem, mode: str, fix_on: dict[str, np.ndarray] | None = None,
                relax_airing: bool = False, what: str | None = None,
-               start: dict[str, np.ndarray] | None = None) -> tuple[Plan | None, float]:
+               start: dict[str, np.ndarray] | None = None, start_counts: bool = True) -> tuple[Plan | None, float]:
     """One MILP with the AC units in `mode`. Returns the plan and its objective.
     fix_on: the on/off of the first steps, as given (to compare plans that differ
     in something else); relax_airing: airing candidates as shares, an LP for them;
@@ -738,7 +745,7 @@ def solve_mode(pr: Problem, mode: str, fix_on: dict[str, np.ndarray] | None = No
     warm = (np.concatenate(st_idx), np.concatenate(st_val)) if st_idx and s.warm_start else None
     with _quiet_stdout():
         res = _milp(np.array(V.c), np.array(V.integ), np.array(V.lb), np.array(V.ub), A, np.array(R.lo), np.array(R.hi),
-                    s, warm)
+                    s, warm, start_counts)
     seconds = time.time() - t_start
     status = {0: "optimal", 1: "time limit", 5: "stopped early"}.get(res.status, res.message)
     solves = getattr(_solves, "log", None)
@@ -863,31 +870,33 @@ def shift_start(prev_t: np.ndarray, prev_share: np.ndarray, t: np.ndarray) -> np
     return out
 
 
-def solve(pr: Problem, log: list | None = None, prev: Plan | None = None) -> Plan:
+def solve(pr: Problem, log: list | None = None, prev: Plan | None = None, start_counts: bool = True) -> Plan:
     """The cheapest plan over the modes that may run. log: each solve it took is added
     to it, [what for, seconds, status, how it started] (also when no plan comes of them).
-    prev: the plan before, to start the solve in its mode from (Settings.warm_start)."""
+    prev: the plan before, to start the solve in its mode from (Settings.warm_start);
+    start_counts: whether that start alone may end a solve by Settings.stall_s (not for a plan
+    asked for after a change, which must find something better first, or run as from cold)."""
     if log is None:
-        return _solve(pr, prev)
+        return _solve(pr, prev, start_counts)
     _solves.log = log
     try:
-        return _solve(pr, prev)
+        return _solve(pr, prev, start_counts)
     finally:
         _solves.log = None
 
 
-def _solve(pr: Problem, prev: Plan | None = None) -> Plan:
+def _solve(pr: Problem, prev: Plan | None = None, start_counts: bool = True) -> Plan:
     best, best_obj, objs = None, math.inf, {}
     for mode in candidate_modes(pr):
         start = None
         if prev is not None and prev.mode == mode and pr.settings.warm_start:
             start = {u.id: shift_start(prev.t, prev.share[u.id], pr.t) for u in pr.units if u.id in prev.share}
-        plan, obj = solve_mode(pr, mode, start=start)
+        plan, obj = solve_mode(pr, mode, start=start, start_counts=start_counts)
         objs[mode] = obj
         if plan is not None and obj < best_obj:
             best, best_obj = plan, obj
     if best is None and pr.airing is not None:  # airing as asked does not fit: plan without
-        return _solve(dataclasses.replace(pr, airing=None), prev)
+        return _solve(dataclasses.replace(pr, airing=None), prev, start_counts)
     if best is None:
         raise RuntimeError("no feasible plan")
     best.alternatives = {m: o for m, o in objs.items() if m != best.mode}
@@ -947,8 +956,12 @@ def start_now_or_later(pr: Problem, plan: Plan, obj: float) -> Plan:
             f[0] = 0.0  # the step under way stays as it is: from the next
         now = dataclasses.replace(u, forced=f)
         alt = dataclasses.replace(pr, units=[now if x.id == u.id else x for x in pr.units])
-        # from the plan as it is, the run weighed held to (the same steps: nothing to move on)
-        p2, o2 = solve_mode(alt, plan.mode, what=f"start {u.id}", start=plan.share)
+        # the other units' on/off held as the plan has them, only this run added: next to an LP,
+        # seconds where a solve of all of them took half a minute; should that not do, all of them
+        held = {x.id: (np.maximum(plan.share[x.id], f) if x.id == u.id else plan.share[x.id]) for x in pr.units}
+        p2, o2 = solve_mode(alt, plan.mode, what=f"start {u.id} (others held)", fix_on=held)
+        if p2 is None:
+            p2, o2 = solve_mode(alt, plan.mode, what=f"start {u.id}", start=plan.share)
         if p2 is not None and o2 < obj + discount:
             p2.alternatives = plan.alternatives
             plan, obj = p2, o2

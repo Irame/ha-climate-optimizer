@@ -935,8 +935,9 @@ def test_slow_results_are_kept_a_while():
 
 def test_plans_on_the_clock_start_from_the_last_plan(client):
     p = client.svc.planner
-    client.post("/api/plan")  # asked for (as after an override): afresh
+    client.post("/api/plan")
+    client.post("/api/plan")  # asked for (as after an override): from the plan before too
     last = lambda: client.get("/api/history?hours=24").json()["plan_took"][-1]
-    assert last()[3] and all(x[3] == "cold" for x in last()[3])
+    assert any(x[3] == "warm" for x in last()[3]), last()
     client.portal.call(p.replan)  # on the clock: from the plan before (in its mode)
     assert any(x[3] == "warm" for x in last()[3]), last()

@@ -1043,13 +1043,14 @@ class Planner:
             info["steps"] = took["steps"]
             self.planning["stage"] = "solving"
             t_solve = time.time()
-            # from the last plan, moved on to now: unless asked for (an override, a run: it no longer
-            # holds), older than a quarter of an hour, or for other units
+            # from the last plan, moved on to now, unless older than a quarter of an hour or for other
+            # units. A plan asked for after a change (a window, an override, a run) starts from it too
+            # (what can no longer be is put right: a room's units off while its window is open), but
+            # does not stop early on it: only once something better is found
             prev = self.state.plan
-            if (fresh or prev is None or now - (self.state.created or 0) > 15 * MIN
-                    or set(prev.share) != {u.id for u in pr.units}):
+            if prev is None or now - (self.state.created or 0) > 15 * MIN or set(prev.share) != {u.id for u in pr.units}:
                 prev = None
-            plan = await asyncio.to_thread(mpc.solve, pr, solves, prev)
+            plan = await asyncio.to_thread(mpc.solve, pr, solves, prev, not fresh)
             info["solve_seconds"] = round(time.time() - t_solve, 1)  # every solve of this plan, not only the chosen one
             info["plan_seconds"] = round(time.time() - t_begin, 1)  # and fetching and building it
             info["solves"] = solves
