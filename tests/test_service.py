@@ -782,8 +782,9 @@ def test_a_training_keeps_the_model_it_replaces(client, monkeypatch):
     t._pool = ThreadPoolExecutor(1)
     asyncio.run(t.run())
     assert t.error is None, t.error
-    (a, b, why), = seen[0][-1]  # the time not to train on, handed on in ms
+    (a, b, why), = seen[0][-2]  # the time not to train on, handed on in ms
     assert b - a == 12 * 3.6e6 and why == "gas heating"
+    assert seen[0][-1] == {"check_share": 0.25, "training_effort": 60, "exclude_after_h": 6.0}  # as Settings has them
     hist = store.get("models")
     assert hist[0]["params"]["units"]["living"]["heat"] == new["units"]["living"]["heat"]
     assert hist[1]["params"]["units"]["living"]["heat"] == old["units"]["living"]["heat"]  # the one before, kept
@@ -1065,3 +1066,61 @@ def test_a_target_is_reached_in_the_plan_before_as_far_as_it_gets():
     assert hour(ov.reach_times(now, {}, prev(np.full(49, 20.5)))[o.id]) == 0.5  # held, no nearer: soon
     assert hour(ov.reach_times(now, {"living": 20.5}, prev(rise(23.0), comfort=21.0))[o.id]) == 2.5  # not held: 1 K an hour
     assert ov.plan_end(o, now, {o.id: now + 3.6e6}) == now + 3.6e6 + 45 * MIN  # then held half an hour, and a quarter more
+
+
+def test_the_limits_of_overrides_are_settings():
+    import types
+
+    from climate_optimizer.mpc import Settings
+    from climate_optimizer.overrides import MIN, Overrides
+    from climate_optimizer.store import Store
+
+    st = Settings(override_reached_k=0.5, override_give_up_h=2.0, override_margin_min=60.0)
+    ov = Overrides(Store(":memory:"), lambda: st)
+    now = 1_800_000_000_000.0
+    o = ov.add_target("living", 23.0, now, 20.0, hold_min=30)
+    assert ov.plan_end(o, now, {o.id: now + 3.6e6}) == now + 3.6e6 + 90 * MIN  # half an hour held, an hour more
+    assert ov.tick(now + 60_000, {"living": 22.6}) == [] and o.reached is not None  # within 0.5 K: reached
+    o2 = ov.add_target("office", 23.0, now, 20.0)
+    gone = dict((x.zone, why) for x, why in ov.tick(now + 2.1 * 3.6e6, {"office": 20.0}))
+    assert gone["office"] == "not reached in 2 h"
+
+
+def test_the_corrections_pace_and_limit_are_settings(client, monkeypatch):
+    import types
+
+    from climate_optimizer.model import correction
+
+    p = client.svc.planner
+    layout, params = p.model()
+    monkeypatch.setitem(client.svc.cfgs.config.settings, "correction_limit_kw", 0.1)
+    monkeypatch.setitem(client.svc.cfgs.config.settings, "correction_take_up_h", 0.1)
+    monkeypatch.setattr(correction, "hour_misses", lambda *a, **k: {z: 3.0 for z in layout.zone_ids})
+    monkeypatch.setattr(correction, "hour_response", lambda *a, **k: 0.05)
+    client.svc.store.put("correction", {})
+    now = 1_800_000_000_000.0
+    grid = types.SimpleNamespace(K=20, t=np.array([now - 5 * 60_000]), step_min=5)
+    for i in range(4):
+        zones = p.update_correction(now + i * 5 * 60_000, layout, params, {"grid": grid, "Tm": None, "Tw": None})
+        grid.t = grid.t + 5 * 60_000
+    assert all(abs(c["kw"]) == pytest.approx(0.1) for c in zones.values())  # taken up at once, held to 0.1 kW
+    client.svc.store.put("correction", {})
+
+
+def test_models_kept_and_the_level_hold_are_settings(client, monkeypatch):
+    p = client.svc.planner
+    monkeypatch.setitem(client.svc.cfgs.config.settings, "models_kept", 2)
+    monkeypatch.setitem(client.svc.cfgs.config.settings, "level_hold_min", 5.0)
+    keep = client.svc.store.get("models"), client.svc.store.get("model_id")
+    try:
+        for _ in range(3):
+            p.remember_model(p.params.to_dict(), None, {"finished": 1.0})
+        assert len(client.svc.store.get("models")) == 2
+        client.post("/api/overrides", json={"unit": "living", "run_min": 15})  # running: a level is chosen
+        client.post("/api/plan")
+        client.post("/api/v1/command", json=client.svc.ha.world.request("living"))
+        assert p.dispatcher.hold_min == 5.0
+        client.delete("/api/overrides?unit=living")
+    finally:
+        client.svc.store.put("models", keep[0] or [])
+        client.svc.store.put("model_id", keep[1])

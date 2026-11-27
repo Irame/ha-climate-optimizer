@@ -359,7 +359,8 @@ def simulate_windows(layout: Layout, params: Params, grid: Grid, k0s: np.ndarray
 
 
 # ---- training ------------------------------------------------------------------------
-def train(layout: Layout, grid: Grid, initial: Params | None = None, progress=None, val_share=0.25) -> dict:
+def train(layout: Layout, grid: Grid, initial: Params | None = None, progress=None, val_share=0.25,
+          max_nfev: int | None = None) -> dict:
     t_start = time.time()
     pw = power_observation(grid)
     train_days, val_days, per_day = split_days(grid, val_share)
@@ -440,7 +441,7 @@ def train(layout: Layout, grid: Grid, initial: Params | None = None, progress=No
             m.units[uid]["kw"] = kw
         return res, m
 
-    res, model = fit(k0s, start, FIT["max_nfev"], "fit")
+    res, model = fit(k0s, start, int(max_nfev or FIT["max_nfev"]), "fit")
     n_windows = len(k0s)
     if progress:
         progress({"stage": "check"})

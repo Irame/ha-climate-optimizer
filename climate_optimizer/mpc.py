@@ -79,6 +79,27 @@ class Settings:
     mip_gap: float = 0.01
     warm_start: bool = True  # each solve starts from the last plan (its on/off moved on to now)
     stall_s: float = 10.0  # a solve stops once its plan has not improved for this long; 0: only the time limit
+    # overrides (overrides.py)
+    override_reached_k: float = 0.2  # a room's target counts as reached within this
+    override_give_up_h: float = 12.0  # one not reached in this long is dropped
+    override_margin_min: float = 15.0  # the plan holds a target this much past when it should be reached
+    # correcting the plans by the model's misses (planner.update_correction)
+    correction_limit_kw: float = 0.5  # no more extra heat than this either way, per room
+    correction_take_up_h: float = 1.7  # a miss taken up within about this long (a gain of 0.05 a five minutes)
+    correction_half_life_h: float = 24.0  # and fading by half in this long once the misses stop
+    # fan levels
+    level_hold_min: float = 2.0  # a level set is kept at least this long (dispatch.py)
+    explore_block_h: float = 3.0  # trying every level: each level's turn lasts this long
+    # training (trainer.py, model/fit.py)
+    models_kept: int = 10  # trained models kept to go back to
+    power_min_days: float = 3.0  # days under a new power control before training on them alone
+    check_share: float = 0.25  # of the whole days, the latest this share are held back to check the model on
+    training_effort: int = 60  # model runs at most in the main fit (more: slower, perhaps a little better)
+    exclude_after_h: float = 6.0  # a time not to train on is left out this long after too
+    # finding the outdoor unit's defrosts in its phase (model/defrost.py)
+    defrost_drop: float = 0.45  # the phase below this share of what it drew before
+    defrost_max_min: float = 20.0  # and back within this long
+    defrost_min_kw: float = 0.8  # having drawn at least this before
 
     @staticmethod
     def from_dict(d: dict) -> Settings:

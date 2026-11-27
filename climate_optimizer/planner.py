@@ -113,7 +113,7 @@ class Planner:
         self.collector = collector
         self.ha = ha
         self.airing_now: tuple[int, int] | None = None  # the airing the sensor suggests
-        self.overrides = Overrides(store)
+        self.overrides = Overrides(store, lambda: self.cfg.settings_obj())
         self._published: dict[str, str] = {}  # override sensors as last set in Home Assistant
         self._run_over: dict[str, float] = {}  # unit -> when its run ended (by hand or by the clock)
         self._window_task: asyncio.Task | None = None
@@ -135,7 +135,6 @@ class Planner:
         self.report: dict | None = store.get("report")
 
     # ---- trying every level, so training sees them all ----
-    EXPLORE_BLOCK_H = 3.0
 
     def exploring(self, now_ms: float | None = None) -> dict | None:
         ex = self.store.get("explore")
@@ -163,12 +162,11 @@ class Planner:
             if a >= ex["until"]:
                 break
             d = datetime.fromtimestamp(a / 1000, tz)
-            block = int((d.hour + d.minute / 60) // self.EXPLORE_BLOCK_H)
+            block = int((d.hour + d.minute / 60) // max(0.25, self.cfg.settings_obj().explore_block_h))
             caps[k] = (block + (d.date() - day0).days + j) % levels
         return caps
 
     # ---- the models trained, to go back to one ----
-    MODELS_KEPT = 10
 
     def models(self) -> list[dict]:
         """The last trained models, newest first, with which one plans."""
@@ -191,7 +189,7 @@ class Planner:
             hist = [{"id": uuid.uuid4().hex[:8], "params": self.params.to_dict(), "checked": self.store.get("params_checked"),
                      "report": self.report}]
         e = {"id": uuid.uuid4().hex[:8], "params": params, "checked": checked, "report": report}
-        self.store.put("models", ([e] + hist)[: self.MODELS_KEPT])
+        self.store.put("models", ([e] + hist)[: max(1, int(self.cfg.settings_obj().models_kept))])
         self.store.put("model_id", e["id"])
         return e["id"]
 
@@ -432,10 +430,8 @@ class Planner:
         return None
 
     # ---- correcting the plans by their misses ----
-    CORR_LIMIT_KW = 0.5  # no more than this either way, per room
+    # how much and how fast: Settings (correction_limit_kw, correction_take_up_h, correction_half_life_h)
     CORR_LIMIT_K = 0.6  # nor more than moves the room this much in an hour
-    CORR_GAIN = 0.05  # of the miss taken up per update (every 5 minutes): most of it within a couple of hours
-    CORR_LEAK = 0.5 ** (5 / 1440)  # and back towards nothing, half in a day, when the misses stop
 
     def correction(self) -> dict:
         return (self.store.get("correction") or {}).get("zones") or {}
@@ -478,16 +474,19 @@ class Planner:
             kw_now = {z: float((zones.get(z) or {}).get("kw", 0.0)) for z in layout.zone_ids}
             # the model as the plans have it, the correction in: the misses are what is left over
             misses = hour_misses(layout, with_correction(params, kw_now), grid, (recent["Tm"], recent["Tw"]), grid.K - 1)
+        st = self.cfg.settings_obj()
+        gain = min(1.0, (5.0 / 60.0) / max(st.correction_take_up_h, 0.1))  # of the miss, each five minutes
+        leak = 0.5 ** (5.0 / 60.0 / max(st.correction_half_life_h, 0.5))
         for z in layout.zone_ids:
             c = dict(zones.get(z) or {"kw": 0.0, "err": 0.0})
             err = misses.get(z)
             if err is None:
-                c["kw"] = float(c.get("kw", 0.0)) * self.CORR_LEAK
+                c["kw"] = float(c.get("kw", 0.0)) * leak
             else:
                 r = hour_response(layout, params, z)
-                lim = min(self.CORR_LIMIT_KW, self.CORR_LIMIT_K / r) if r > 1e-6 else 0.0
+                lim = min(st.correction_limit_kw, self.CORR_LIMIT_K / r) if r > 1e-6 else 0.0
                 kw0 = float(c.get("kw", 0.0))
-                c["kw"] = step(kw0, err, r, self.CORR_GAIN, self.CORR_LEAK, lim)
+                c["kw"] = step(kw0, err, r, gain, leak, lim)
                 c["err"] = round(0.9 * float(c.get("err", 0.0)) + 0.1 * err, 3)  # left over, with the correction
                 # what the model alone misses an hour on (shown): the leftover, and what the correction made up
                 c["miss"] = round(0.9 * float(c.get("miss", err)) + 0.1 * (err + r * kw0), 3)
@@ -572,7 +571,7 @@ class Planner:
             info["notes"].append(f"state estimate: {how}; assuming surfaces at room temperature")
         if (ex := self.exploring(now_ms)) is not None:
             info["notes"].append("Trying every level until " + datetime.fromtimestamp(ex["until"] / 1000, tz).strftime("%d.%m. %H:%M")
-                                 + f": the highest level allowed takes turns every {self.EXPLORE_BLOCK_H:g} h, so training sees them all")
+                                 + f": the highest level allowed takes turns every {st.explore_block_h:g} h, so training sees them all")
         known = np.isfinite(Ta)
         if not known.any():
             raise ValueError("no room temperature available")
@@ -1184,6 +1183,7 @@ class Planner:
             if k is not None and plan.share[uid][k] >= 0.5:  # the plan knows the run: its heat, as a level
                 tl = self.state.info.get("tout", [5.0])
                 target = abs(float(plan.heat[uid][k])) / max(float(plan.share[uid][k]), 1e-6)
+                self.dispatcher.hold_min = self.cfg.settings_obj().level_hold_min
                 level = self.dispatcher.level(params, uid, mode, target, float(tl[min(k, len(tl) - 1)]), (lo, hi), now_ms)
             answer["fan_level"] = decision["level"] = level
         if self.cfg.shadow:
@@ -1381,6 +1381,7 @@ class Planner:
             if unit.kind == "ac":
                 lo, hi = self._levels_now(uid, unit, k)
                 tout = float(self.state.info.get("tout", [5.0])[min(k, len(self.state.info.get("tout", [5.0])) - 1)])
+                self.dispatcher.hold_min = self.cfg.settings_obj().level_hold_min
                 level = self.dispatcher.level(params, uid, mode, target, tout, (lo, hi), now_ms)
                 answer["fan_level"] = level
                 decision["level"] = level

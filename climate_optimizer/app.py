@@ -749,7 +749,8 @@ def defrost_data(s, days: int) -> dict:
     t, kw, run, tout = defrost_minutes(s.store, p.mapping(), s.collector.meta, layout, int(end - days * 864e5), int(end))
     if not np.isfinite(kw).any():
         return {"days": days, "events": [], "bands": [], "error": "no phase recorded: set the outdoor unit's phase in Settings"}
-    ev = detect(t, kw, run, tout)
+    st = s.cfgs.config.settings_obj()
+    ev = detect(t, kw, run, tout, drop=st.defrost_drop, max_len=int(st.defrost_max_min), min_pre_kw=st.defrost_min_kw)
     return {"days": days, "events": ev[-60:], "count": len(ev), "running_h": round(float(run.sum()) / 60, 1),
             "bands": summary(ev, run, tout)}
 

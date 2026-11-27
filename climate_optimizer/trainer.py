@@ -48,21 +48,24 @@ def write_progress(path: str | None, d: dict) -> None:
 POWER_MIN_DAYS = 3  # days under the new power control before training on them alone
 
 
-def power_window(start: float, switch: float | None, now: float) -> tuple[float, str | None]:
+def power_window(start: float, switch: float | None, now: float, min_days: float = POWER_MIN_DAYS) -> tuple[float, str | None]:
     """Where training starts. After a unit went over to setpoint power control its
     levels mean something else: once there are a few days of it, only those; until
     then all days, the earlier read with the fan levels then, and a note."""
     if not switch or switch <= start:
         return start, None
     day = time.strftime("%Y-%m-%d", time.localtime(switch / 1000))
-    if now - switch >= POWER_MIN_DAYS * 864e5:
+    if now - switch >= min_days * 864e5:
         return switch, f"trained on the days since the change of power control ({day})"
     return start, (f"power control changed on {day}: trained on all days for now, "
-                   f"on those since once there are {POWER_MIN_DAYS}")
+                   f"on those since once there are {min_days:g}")
 
 
 def train_job(export: dict, layout: dict, mapping: dict, initial: dict | None, progress_path: str | None = None,
-              exclude: list | None = None) -> dict:
+              exclude: list | None = None, opts: dict | None = None) -> dict:
+    """opts: check_share (of the days held back to check on), training_effort (model runs at
+    most), exclude_after_h (hours left out after each time not to train on)."""
+    opts = opts or {}
     from .model.dataset import build_grid, exclude_periods, parse_rows
     from .model.fit import train
     from .model.layout import Layout, Params
@@ -74,10 +77,11 @@ def train_job(export: dict, layout: dict, mapping: dict, initial: dict | None, p
     mapping = {k: v for k, v in mapping.items() if k != "outdoor_fit"}  # learned anew from all the days
     grid = build_grid(parse_rows(export), lay, mapping)
     if exclude:
-        exclude_periods(grid, exclude)
+        exclude_periods(grid, exclude, after_h=float(opts.get("exclude_after_h", 6.0)))
     offs = unit_offsets(mapping)  # under setpoint control the levels are these offsets: heat learned along them
     res = train(lay, grid, regrid_units(Params.from_dict(initial), offs) if initial else None,
-                progress=lambda d: write_progress(progress_path, d))
+                progress=lambda d: write_progress(progress_path, d), val_share=float(opts.get("check_share", 0.25)),
+                max_nfev=opts.get("training_effort"))
     report = {**res["report"], **({"outdoor_fit": grid.outdoor_fit} if grid.outdoor_fit else {})}
     return {"params": regrid_units(res["params"], offs).to_dict(), "checked": regrid_units(res["checked"], offs).to_dict(),
             "report": _plain(report)}
@@ -116,7 +120,9 @@ class Trainer:
             now = int(time.time() * 1000)
             ents = tracked_entities(cfg.mapping)
             full = now - cfg.history_days * 864e5
-            start, note = power_window(full, p.power_switch(), now)
+            st = cfg.settings_obj()
+            start, note = power_window(full, p.power_switch(), now, st.power_min_days)
+            opts = {"check_share": st.check_share, "training_effort": int(st.training_effort), "exclude_after_h": st.exclude_after_h}
             if self._pool is None:
                 self._pool = ProcessPoolExecutor(max_workers=1, mp_context=mp.get_context("spawn"))
             # start from the last checked model: the one planning has seen the days now checked
@@ -130,7 +136,7 @@ class Trainer:
                 export = await asyncio.to_thread(p.store.export, ents, int(since), now,
                                                  p.collector.meta, {**p.location(), "tz": str(p.tz())})
                 return await loop.run_in_executor(self._pool, train_job, export, cfg.layout, p.mapping(), initial,
-                                                  self.progress_path, excluded)
+                                                  self.progress_path, excluded, opts)
 
             try:
                 res = await job(start)

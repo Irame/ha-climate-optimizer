@@ -128,8 +128,10 @@ def _locked(f):
 
 
 class Overrides:
-    def __init__(self, store):
+    def __init__(self, store, settings=None):
+        """settings: returns the optimizer's settings (mpc.Settings) for the limits below."""
         self.store = store
+        self._settings = settings
         self.lock = threading.RLock()
         self.items: list[Override] = []
         for d in store.get("overrides") or []:
@@ -137,6 +139,12 @@ class Overrides:
                 self.items.append(Override(**{k: v for k, v in d.items() if k in Override.__dataclass_fields__}))
             except TypeError:
                 pass
+
+    def _st(self):
+        if self._settings is not None:
+            return self._settings()
+        from .mpc import Settings
+        return Settings()
 
     def save(self) -> None:
         self.store.put("overrides", [asdict(o) for o in self.items])
@@ -150,7 +158,8 @@ class Overrides:
         """One per room: a new one replaces the one before."""
         if ready_at is not None and ready_at <= now_ms:
             ready_at = None
-        direction = "down" if temp_now is not None and np.isfinite(temp_now) and temp_now > target + REACHED_K else "up"
+        reached_k = self._st().override_reached_k
+        direction = "down" if temp_now is not None and np.isfinite(temp_now) and temp_now > target + reached_k else "up"
         o = Override(id=uuid.uuid4().hex[:8], kind="target", created=int(now_ms), zone=zone, target=float(target),
                      direction=direction, ready_at=ready_at, hold_min=float(hold_min or 0.0), until=until, source=source,
                      max_level=max_level)
@@ -183,17 +192,19 @@ class Overrides:
     def tick(self, now_ms: float, temps: dict[str, float]) -> list[tuple[Override, str]]:
         """Note what was reached, and drop what is over; returns those, with why."""
         done, changed = [], False
+        st = self._st()
+        reached_k, give_up_h = st.override_reached_k, st.override_give_up_h
         for o in list(self.items):
             if o.kind == "target":
                 t = temps.get(o.zone)
                 if o.reached is None and now_ms >= o.start and t is not None and np.isfinite(t):
-                    if (o.direction == "up" and t >= o.target - REACHED_K) or (o.direction == "down" and t <= o.target + REACHED_K):
+                    if (o.direction == "up" and t >= o.target - reached_k) or (o.direction == "down" and t <= o.target + reached_k):
                         o.reached, changed = int(now_ms), True
                 end = o.ends_at()
                 if end is not None and now_ms >= end:
                     done.append((o, "held as long as asked" if o.until or o.hold_min else "reached"))
-                elif o.reached is None and now_ms - o.start > GIVE_UP_H * 3.6e6:
-                    done.append((o, f"not reached in {GIVE_UP_H:g} h"))
+                elif o.reached is None and now_ms - o.start > give_up_h * 3.6e6:
+                    done.append((o, f"not reached in {give_up_h:g} h"))
             elif now_ms >= (o.end or 0):
                 done.append((o, "ran as long as asked"))
         if done:
@@ -239,24 +250,25 @@ class Overrides:
         target's deadband, and with dear electricity or too little heat stays short of it), while
         it held the target; without a plan before, a first guess at REACH_RATE_K_H."""
         out = {}
+        st = self._st()
         for o in self.items:
             if o.kind != "target" or o.ends_at() is not None:
                 continue
             frm = max(o.start, now_ms)
             got = None
             if prev is not None and o.zone in prev.temp:
-                held, got = self._reached_in(o, prev, frm)
+                held, got = self._reached_in(o, prev, frm, st.override_reached_k)
                 if held and got is None:
                     got = frm + 30 * MIN  # the plan before holds it but gets no nearer: from now on, soon
             if got is None:  # no plan before that held it (the first one after it was asked for): a guess
                 t_now = temps.get(o.zone)
                 gap = abs(o.target - t_now) if t_now is not None and np.isfinite(t_now) else 2.0
-                got = frm + float(np.clip(gap / REACH_RATE_K_H, 0.5, GIVE_UP_H)) * 3.6e6
+                got = frm + float(np.clip(gap / REACH_RATE_K_H, 0.5, st.override_give_up_h)) * 3.6e6
             out[o.id] = max(got, frm)
         return out
 
     @staticmethod
-    def _reached_in(o: Override, prev, frm: float) -> tuple[bool, float | None]:
+    def _reached_in(o: Override, prev, frm: float, reached_k: float = REACHED_K) -> tuple[bool, float | None]:
         """Whether the plan before held the target, and where it has the room at it (within its
         deadband and a hair), or as near as it gets it, over the steps it held it from frm on."""
         tt = np.asarray(prev.t, float)
@@ -276,7 +288,7 @@ class Overrides:
             return True, None
         sgn = 1.0 if o.direction == "up" else -1.0
         x = sgn * temp[idx]  # towards the target, up either way
-        near = idx[x >= sgn * o.target - REACHED_K - REACH_SLACK_K]
+        near = idx[x >= sgn * o.target - reached_k - REACH_SLACK_K]
         if len(near):
             return True, float(end_t[near[0]])
         if x.max() - x[0] >= PLATEAU_RISE_K:  # as far as it goes
@@ -310,7 +322,7 @@ class Overrides:
         if end is not None:
             return end
         if reach and o.id in reach:
-            return max(reach[o.id], o.start) + (o.hold_min + REACH_MARGIN_MIN) * MIN
+            return max(reach[o.id], o.start) + (o.hold_min + self._st().override_margin_min) * MIN
         return now_ms + FAR
 
     def next_change(self, now_ms: float) -> float | None:
