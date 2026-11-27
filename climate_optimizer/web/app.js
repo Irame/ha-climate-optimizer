@@ -1406,6 +1406,9 @@ pages.settings = async () => {
     ${group('Training', `<div class="fields">
       ${numIn('Retrain every night at (hour)', 'retrain_hour', 1, 'The model is fitted anew every night at this hour, from the history below.', 'min="0" max="23"')}
       ${numIn('History kept and trained on (days)', 'history_days', 1, 'How many days are kept, trained on and shown.', 'min="3" max="365"')}</div>`)}
+    ${group('Not to train on', `<div class="table-wrap"><table id="excl"><tr><th>From</th><th>To</th><th>Why</th><th></th></tr>
+        ${(C.train_exclude || []).map(exclRow).join('')}</table></div>
+      <button id="excl-add" type="button">Add a time not to train on</button>`, 'Times when something heated or cooled the rooms that the model does not know of (the gas heating, a fan heater, a party): left out of training, and six hours after each too, while the heat it left in walls and floors fades. Retrain on the Model page afterwards.')}
     ${group('Import', `<div class="row"><label class="field">${lab('Load an export', 'The browser snippet’s export or a diagnostics file: its history goes into the store, for training on more days than Home Assistant’s recorder keeps.')}<input type="file" id="import-file" accept=".json,.gz,application/json,application/gzip"></label><span id="import-msg" class="hint"></span></div>`)}
     <details class="set-more"><summary>Layout (advanced)</summary><p class="hint">Rooms, how they connect, and which units heat them, as JSON. Changing it means retraining.</p>
       <textarea id="layout-json" rows="14">${esc(JSON.stringify(C.layout, null, 2))}</textarea></details>
@@ -1462,6 +1465,10 @@ pages.settings = async () => {
       $('#import-msg').textContent = `${r.rows} rows loaded. Retrain on the Model page.`;
     } catch (err) { $('#import-msg').textContent = 'Failed: ' + err.message; }
   };
+  const excl = $('#excl');
+  const exclDel = () => excl.querySelectorAll('[data-excl-del]').forEach(b => b.onclick = () => b.closest('tr').remove());
+  $('#excl-add').onclick = () => { excl.insertAdjacentHTML('beforeend', exclRow()); exclDel(); };
+  exclDel();
   const tariff = $('#tariff');
   const tariffDel = () => tariff.querySelectorAll('[data-tariff-del]').forEach(b => b.onclick = () => b.closest('tr').remove());
   $('#tariff-add').onclick = () => { tariff.insertAdjacentHTML('beforeend', tariffRow()); tariffDel(); };
@@ -1487,6 +1494,8 @@ pages.settings = async () => {
     }
     if ([...root.querySelectorAll('[data-tariff] [data-k="price"]')].some(i => i.value === '')) { msg.textContent = 'Not saved: a tariff time without a price'; return; }
     C.prices.fixed_periods = readTariffRows(root.querySelector('#tariff'));
+    C.train_exclude = [...root.querySelectorAll('[data-excl]')].map(r => ({ start: r.querySelector('[data-k="start"]').value,
+      end: r.querySelector('[data-k="end"]').value, note: r.querySelector('[data-k="note"]').value.trim() })).filter(x => x.start && x.end);
     C.shadow_units = [...root.querySelectorAll('[data-shadow-unit]')].filter(b => b.checked).map(b => b.dataset.shadowUnit);
     C.shadow_comfort = Object.fromEntries([...root.querySelectorAll('[data-shadow-comfort]')].filter(i => i.value !== '').map(i => [i.dataset.shadowComfort, +i.value]));
     const lat = $('#lat').value, lon = $('#lon').value;
@@ -1506,6 +1515,11 @@ function tariffRow(p = {}) {
     <td><input type="number" step="0.001" data-k="price" value="${p.price ?? 0.25}" style="width:80px"></td>
     <td>${WEEKDAYS.map(d => `<label class="check" style="margin-right:6px"><input type="checkbox" data-day="${d}" ${days.includes(d) ? 'checked' : ''}>${d[0].toUpperCase() + d[1]}</label>`).join('')}</td>
     <td><button type="button" data-tariff-del>✕</button></td></tr>`;
+}
+
+function exclRow(p = {}) {
+  return `<tr data-excl><td><input type="datetime-local" data-k="start" value="${esc(p.start || '')}"></td><td><input type="datetime-local" data-k="end" value="${esc(p.end || '')}"></td>
+    <td><input data-k="note" value="${esc(p.note || '')}" placeholder="gas heating"></td><td><button type="button" data-excl-del>✕</button></td></tr>`;
 }
 
 function readTariffRows(container) {

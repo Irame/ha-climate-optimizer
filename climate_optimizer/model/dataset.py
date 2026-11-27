@@ -373,6 +373,21 @@ def build_grid(parsed: Parsed, layout: Layout, mapping: dict, *, step_min=5, sta
                 ghi=ghi, cloud=cloud, phase_all=phase_all)
 
 
+def exclude_periods(grid: Grid, periods: list[tuple[float, float, str]], after_h: float = 6.0) -> float:
+    """Times not to train on ([start ms, end ms, why]): not complete there, nor for after_h after
+    each (the heat left in walls and floors fades). Returns the hours left out; notes them."""
+    left = np.zeros(grid.K, bool)
+    for a, b, why in periods:
+        left |= (grid.t + grid.step_min * MIN > a) & (grid.t < b + after_h * 3.6e6)
+    hours = float(left.sum() * grid.step_min / 60)
+    if hours:
+        grid.valid = grid.valid & ~left
+        whys = sorted({w for _, _, w in periods if w})
+        grid.notes.append(f"{hours:.0f} h left out of training as asked" + (f" ({', '.join(whys)})" if whys else "")
+                          + f", each with {after_h:g} h after.")
+    return hours
+
+
 def mask_stuck(T: np.ndarray, step_min: int, keep_h: float = 1.0, min_h: float = 3.0) -> tuple[np.ndarray, np.ndarray]:
     """A thermometer that shows the same value for hours has most likely stopped
     reporting. Of every such stretch the first hour stays; the rest counts as

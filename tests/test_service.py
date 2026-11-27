@@ -741,11 +741,16 @@ def test_a_training_keeps_the_model_it_replaces(client, monkeypatch):
     new = json.loads(json.dumps(old))
     new["units"]["living"]["heat"] = [7.0 for _ in new["units"]["living"]["heat"]]
     p.report = p.report or {"finished": 1.0}
-    monkeypatch.setattr(trainer_mod, "train_job", lambda *a, **k: {"params": new, "checked": new, "report": {"rmse_val": [0.5]}})
+    seen = []
+    monkeypatch.setattr(trainer_mod, "train_job", lambda *a, **k: seen.append(a) or {"params": new, "checked": new, "report": {"rmse_val": [0.5]}})
+    from climate_optimizer.config import TrainExclude
+    monkeypatch.setattr(client.svc.cfgs.config, "train_exclude", [TrainExclude(start="2026-11-12T08:00", end="2026-11-12T20:00", note="gas heating")])
     t = trainer_mod.Trainer(p)
     t._pool = ThreadPoolExecutor(1)
     asyncio.run(t.run())
     assert t.error is None, t.error
+    (a, b, why), = seen[0][-1]  # the time not to train on, handed on in ms
+    assert b - a == 12 * 3.6e6 and why == "gas heating"
     hist = store.get("models")
     assert hist[0]["params"]["units"]["living"]["heat"] == new["units"]["living"]["heat"]
     assert hist[1]["params"]["units"]["living"]["heat"] == old["units"]["living"]["heat"]  # the one before, kept

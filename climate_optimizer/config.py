@@ -74,6 +74,26 @@ class Tariff(BaseModel):
     monthly_fee: float = Field(0.0, ge=0, le=1000)  # €
 
 
+class TrainExclude(BaseModel):
+    """A time not to train on (local date and time, as the UI's inputs give it): something heated
+    or cooled the rooms that the model does not know of, the gas heating say."""
+    model_config = ConfigDict(extra="ignore")
+    start: str
+    end: str
+    note: str = ""
+
+    @model_validator(mode="after")
+    def _order(self):
+        from datetime import datetime
+        try:
+            a, b = datetime.fromisoformat(self.start), datetime.fromisoformat(self.end)
+        except ValueError:
+            raise ValueError(f"not to train on: {self.start!r} to {self.end!r} are no dates")
+        if b <= a:
+            raise ValueError(f"not to train on: {self.end} is not after {self.start}")
+        return self
+
+
 class AiringConfig(BaseModel):
     """One airing of the whole apartment at a time: every room with a window sensor at once."""
     model_config = ConfigDict(extra="ignore")
@@ -112,6 +132,7 @@ class Config(BaseModel):
     retrain_hour: int = 3
     history_days: int = 30
     tariffs: list[Tariff] = Field(default_factory=list)  # to compare with what is paid now
+    train_exclude: list[TrainExclude] = Field(default_factory=list)  # times left out of training
 
     @field_validator("layout")
     @classmethod

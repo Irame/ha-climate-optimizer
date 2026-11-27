@@ -369,3 +369,19 @@ def test_no_correction_over_an_hour_with_a_window_open():
     g, hidden = _grid_and_hidden(default_params(layout), layout)
     g.open[30 * 12 - 3, 0] = 1.0
     assert hour_misses(layout, default_params(layout), g, hidden, 30 * 12) == {}
+
+
+def test_times_not_to_train_on_are_left_out():
+    from climate_optimizer.model.dataset import exclude_periods
+    from climate_optimizer.model.fit import split_days
+
+    layout = default_layout()
+    g, _ = _grid_and_hidden(default_params(layout), layout, days=4)
+    days_before = split_days(g)[0] + split_days(g)[1]
+    a = float(g.t[0] + 30 * 3.6e6)  # the second day, from 06:00 (or so) for half a day
+    hours = exclude_periods(g, [(a, a + 12 * 3.6e6, "gas heating")], after_h=6)
+    assert hours == pytest.approx(18, abs=0.2)
+    assert not g.valid[(g.t >= a) & (g.t < a + 18 * 3.6e6 - 1)].any()
+    assert "gas heating" in g.notes[-1]
+    days_after = split_days(g)[0] + split_days(g)[1]
+    assert len(days_after) < len(days_before)

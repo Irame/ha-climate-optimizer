@@ -9,6 +9,7 @@ import logging
 import multiprocessing as mp
 import os
 import time
+from datetime import datetime
 from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
@@ -60,8 +61,9 @@ def power_window(start: float, switch: float | None, now: float) -> tuple[float,
                    f"on those since once there are {POWER_MIN_DAYS}")
 
 
-def train_job(export: dict, layout: dict, mapping: dict, initial: dict | None, progress_path: str | None = None) -> dict:
-    from .model.dataset import build_grid, parse_rows
+def train_job(export: dict, layout: dict, mapping: dict, initial: dict | None, progress_path: str | None = None,
+              exclude: list | None = None) -> dict:
+    from .model.dataset import build_grid, exclude_periods, parse_rows
     from .model.fit import train
     from .model.layout import Layout, Params
 
@@ -70,6 +72,8 @@ def train_job(export: dict, layout: dict, mapping: dict, initial: dict | None, p
     write_progress(progress_path, {"stage": "grid"})
     lay = Layout.from_dict(layout)
     grid = build_grid(parse_rows(export), lay, mapping)
+    if exclude:
+        exclude_periods(grid, exclude)
     offs = unit_offsets(mapping)  # under setpoint control the levels are these offsets: heat learned along them
     res = train(lay, grid, regrid_units(Params.from_dict(initial), offs) if initial else None,
                 progress=lambda d: write_progress(progress_path, d))
@@ -116,11 +120,15 @@ class Trainer:
             # start from the last checked model: the one planning has seen the days now checked
             initial = (p.store.get("params_checked") or p.params.to_dict()) if (use_current and p.params) else None
             loop = asyncio.get_running_loop()
+            tz = p.tz()
+            excluded = [(datetime.fromisoformat(x.start).replace(tzinfo=tz).timestamp() * 1000,
+                         datetime.fromisoformat(x.end).replace(tzinfo=tz).timestamp() * 1000, x.note) for x in cfg.train_exclude]
 
             async def job(since):
                 export = await asyncio.to_thread(p.store.export, ents, int(since), now,
                                                  p.collector.meta, {**p.location(), "tz": str(p.tz())})
-                return await loop.run_in_executor(self._pool, train_job, export, cfg.layout, p.mapping(), initial, self.progress_path)
+                return await loop.run_in_executor(self._pool, train_job, export, cfg.layout, p.mapping(), initial,
+                                                  self.progress_path, excluded)
 
             try:
                 res = await job(start)
