@@ -24,7 +24,7 @@ def tracked_entities(mapping: dict, extra: list[str] = ()) -> list[str]:
         out += z.get("windows") or []
     for u in (mapping.get("units") or {}).values():
         out += [u.get("source"), u.get("proxy"), u.get("power")]
-    out += [mapping.get(k) for k in ("outdoor", "weather", "phase", "car", "price")]
+    out += [mapping.get(k) for k in ("outdoor", "outdoor_unit", "weather", "phase", "car", "price")]
     out += mapping.get("phases_other") or []
     out += mapping.get("phase_subtract") or []
     out += list(extra)

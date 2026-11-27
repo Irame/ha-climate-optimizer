@@ -249,7 +249,34 @@ class Planner:
                 fm = reported.get(u.get("proxy", "")) or (self.collector.meta.get(u.get("source", "")) or {}).get("fan_modes")
                 if fm:
                     u["fan_modes"] = list(fm)
+        if m.get("outdoor_unit") and (of := self.store.get("outdoor_fit")):
+            m["outdoor_fit"] = of  # as the last training learned it from all its days
         return m
+
+    def outdoor_now(self, now_ms: float, cloud: float | None = None) -> float:
+        """The outside temperature now (model/outdoor.py): the outdoor unit's thermometer while it
+        has run a while, else the other, less what the sun adds to it."""
+        m = self.cfg.mapping
+        bal = self.live(m.get("outdoor"))
+        f = self.store.get("outdoor_fit") if m.get("outdoor_unit") else None
+        if not f or not math.isfinite(bal):
+            return bal
+        us = self.collector.states.get(m["outdoor_unit"]) or {}
+        unit = _num(us.get("state"))
+        try:
+            age = now_ms - datetime.fromisoformat(str(us.get("last_updated") or us.get("last_changed")).replace("Z", "+00:00")).timestamp() * 1000
+        except ValueError:
+            age = math.inf
+        acs = [u for u in self.cfg.layout_obj().units if u.kind == "ac"]
+        told = [self._answered.get(u.id) for u in acs]
+        ran = any(r and r[0] and now_ms - r[1] >= 5 * MIN for r in told)  # on for five minutes at least
+        ran = ran or any(((self.collector.states.get(((m.get("units") or {}).get(u.id) or {}).get("proxy", "")) or {})
+                          .get("attributes") or {}).get("hvac_action") in ("heating", "cooling") for u in acs)
+        if ran and age < 10 * MIN and math.isfinite(unit):
+            return unit - f["offset"]
+        loc = self.location()
+        r = irradiance(now_ms, loc["lat"], loc["lon"], cloud)
+        return bal - float(np.dot([r["D"], r["E"], r["S"], r["W"]], f["sun"]))
 
     def power_switch(self) -> float | None:
         """When the latest unit now under setpoint power control went over to it.
@@ -509,7 +536,7 @@ class Planner:
 
         # disturbances, averaged over each step
         fc = inputs["forecast"]
-        tout_now = self.live(mapping.get("outdoor"))
+        tout_now = self.outdoor_now(now_ms, float(fc["cloud"][0]) if len(fc["t"]) else None)
         dist = np.zeros((N, len(DIST)))
         ghi, cloud = np.zeros(N), np.zeros(N)  # for the page: sun on the ground, cloud cover
         cloud_t = fc["t"] if len(fc["t"]) else np.array([now_ms])

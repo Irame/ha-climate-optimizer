@@ -238,6 +238,7 @@ class Grid:
     price: list  # [(t_ms, price)] as recorded
     tz: str = "UTC"
     notes: list = field(default_factory=list)  # problems with the data worth telling
+    outdoor_fit: dict | None = None  # the outdoor unit's thermometer against the other (model/outdoor.py)
     ghi: np.ndarray | None = None  # (K,) sun on the ground after clouds, kW/m²
     cloud: np.ndarray | None = None  # (K,) cloud cover 0..1 as recorded, NaN unknown
     phase_all: np.ndarray | None = None  # (K,) kW on that phase, the loads metered on their own included
@@ -357,6 +358,18 @@ def build_grid(parsed: Parsed, layout: Layout, mapping: dict, *, step_min=5, sta
     if mapping.get("price") and mapping["price"] in parsed.num:
         pt, pv = parsed.num[mapping["price"]]
         price = [(float(a_), float(b_)) for a_, b_ in zip(pt, pv) if np.isfinite(b_)]
+    # the outdoor unit's own thermometer, where it has run a while; else the other, less the sun on it
+    outdoor_fit = None
+    if mapping.get("outdoor_unit") in parsed.num and mapping.get("outdoor") in parsed.num:
+        from .outdoor import blend, fit, fresh_steps
+        unit_t = resample(parsed, mapping["outdoor_unit"], t0, step, K)
+        running = np.max([f.sum(axis=(1, 2)) for f in ac_frac.values()], axis=0) if ac_frac else np.zeros(K)
+        fresh = fresh_steps(running)
+        outdoor_fit = mapping.get("outdoor_fit") or fit(tout, unit_t, fresh, sol)
+        if outdoor_fit:
+            tout = blend(tout, unit_t, fresh, sol, outdoor_fit)
+        else:
+            notes.append("Too little yet with the outdoor unit running both in the dark and in daylight to use its thermometer.")
     # complete where every room with a thermometer and the outside are known (a room without one is reckoned, not checked)
     seen = [i for i, z in enumerate(layout.zone_ids) if zones.get(z, {}).get("thermometer") in parsed.num]
     valid = np.isfinite(T[:, seen]).all(axis=1) & np.isfinite(tout) if seen else np.isfinite(tout)
@@ -370,6 +383,7 @@ def build_grid(parsed: Parsed, layout: Layout, mapping: dict, *, step_min=5, sta
             notes.append(f"The {z} thermometer stood still for {stuck[i] * 100:.0f} % of the time; those stretches count as missing.")
     return Grid(t=t, step_min=step_min, T=T, tout=tout, open=opn, sol=sol, hc=hc, hs=hs, ac_frac=ac_frac,
                 heater_kw=heater_kw, phase=phase, others=others, car=car, valid=valid, price=price, tz=tzname, notes=notes,
+                outdoor_fit=outdoor_fit,
                 ghi=ghi, cloud=cloud, phase_all=phase_all)
 
 

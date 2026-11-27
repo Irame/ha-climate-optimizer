@@ -71,14 +71,16 @@ def train_job(export: dict, layout: dict, mapping: dict, initial: dict | None, p
 
     write_progress(progress_path, {"stage": "grid"})
     lay = Layout.from_dict(layout)
+    mapping = {k: v for k, v in mapping.items() if k != "outdoor_fit"}  # learned anew from all the days
     grid = build_grid(parse_rows(export), lay, mapping)
     if exclude:
         exclude_periods(grid, exclude)
     offs = unit_offsets(mapping)  # under setpoint control the levels are these offsets: heat learned along them
     res = train(lay, grid, regrid_units(Params.from_dict(initial), offs) if initial else None,
                 progress=lambda d: write_progress(progress_path, d))
+    report = {**res["report"], **({"outdoor_fit": grid.outdoor_fit} if grid.outdoor_fit else {})}
     return {"params": regrid_units(res["params"], offs).to_dict(), "checked": regrid_units(res["checked"], offs).to_dict(),
-            "report": _plain(res["report"])}
+            "report": _plain(report)}
 
 
 class Trainer:
@@ -148,6 +150,8 @@ class Trainer:
             p.store.put("params_checked", res["checked"])
             p.store.put("report", p.report)
             p.store.put("model_kept", None)
+            if res["report"].get("outdoor_fit"):
+                p.store.put("outdoor_fit", res["report"]["outdoor_fit"])
             log.info("trained: rmse %s", res["report"].get("rmse_val"))
         except Exception as e:
             log.exception("training failed")

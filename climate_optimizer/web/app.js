@@ -372,6 +372,28 @@ function awayDialog(cur) {
   };
 }
 
+// the outdoor unit's defrosts, as found in its phase's draw: to be checked before the plans count on them
+function drawDefrost(d) {
+  const box = $('#defrost');
+  if (!box) return;
+  if (d.error) { box.innerHTML = `<p class="hint">${esc(d.error)}</p>`; return; }
+  const bands = (d.bands || []).filter(b => b.running_h >= 1 || b.count);
+  let html = `<p class="hint" style="margin-top:0">In the last ${d.days} days, ${d.count} times with an AC unit heating (${num(d.running_h, 0)} h in all) the outdoor unit's phase dropped to a fraction for a few minutes and came back: most likely defrosting. Not planned with yet; check the times against when you heard the unit go quiet and hiss, or saw steam over it.</p>`;
+  if (bands.length) {
+    html += `<div class="table-wrap"><table><tr><th>Outside (weather)</th><th class="num">Running</th><th class="num">Found</th><th class="num">Per running hour</th><th class="num">Lasting</th><th class="num">After a run of</th></tr>`;
+    for (const b of bands) html += `<tr><td>${num(b.from, 0)} to ${num(b.to, 0)} °C</td><td class="num">${num(b.running_h, 0)} h</td><td class="num">${b.count}</td>
+      <td class="num">${b.per_running_h === null ? '–' : num(b.per_running_h, 2)}</td><td class="num">${b.minutes === null ? '–' : num(b.minutes, 0) + ' min'}</td><td class="num">${b.ran_min === null ? '–' : num(b.ran_min, 0) + ' min'}</td></tr>`;
+    html += '</table></div>';
+  }
+  const ev = (d.events || []).slice(-12).reverse();
+  if (ev.length) {
+    html += `<details class="set-more"><summary>The last ${ev.length}</summary><div class="table-wrap"><table><tr><th>When</th><th class="num">Minutes</th><th class="num">Phase before → low</th><th class="num">Outside</th><th class="num">Ran before</th></tr>`;
+    for (const e of ev) html += `<tr><td>${fmtDay(e.start, S.tz)} ${fmtTime(e.start, S.tz)}</td><td class="num">${e.minutes}</td><td class="num">${num(e.before_kw, 1)} → ${num(e.low_kw, 1)} kW</td><td class="num">${e.tout === null ? '–' : num(e.tout, 1) + ' °C'}</td><td class="num">${e.ran_min} min</td></tr>`;
+    html += '</table></div></details>';
+  }
+  box.innerHTML = html;
+}
+
 // a select of the fan levels the units allow, for "no higher than" (empty: any)
 function levelSelect(unitIds) {
   const ac = S.config.layout.units.filter(u => unitIds.includes(u.id) && u.kind === 'ac');
@@ -1097,6 +1119,11 @@ pages.model = async () => {
       <div class="stat"><div class="k">Electricity on check days</div><div class="v">${num(rep.energy?.sim, 1)} kWh</div><div class="s">${rep.energy?.observed ? 'measured ' + num(rep.energy.obs, 1) + ' kWh' : 'no phase measurement'}</div></div>
     </div>`;
     for (const w of rep.warnings || []) html += `<div class="msg">${esc(w)}</div>`;
+    if (rep.outdoor_fit) {
+      const of = rep.outdoor_fit, sides = ['diffuse', 'east', 'south', 'west'];
+      const sun = of.sun.map((c, i) => [c, sides[i]]).filter(([c]) => c > 0.05).map(([c, s]) => `${num(c / 10, 1)} K per 100 W/m² of ${s} sun`).join(', ');
+      html += `<div class="msg">Outside temperature: the outdoor unit’s thermometer reads ${num(of.offset, 1)} K ${of.offset >= 0 ? 'above' : 'below'} the other in the dark (learned from ${num(of.dark / 12, 0)} h); the other reads high in the sun by ${sun || 'nothing to speak of'} (from ${num(of.lit / 12, 0)} h). Planned and trained with both, as fits.</div>`;
+    }
     if (rep.power_note) html += `<div class="msg">${esc(rep.power_note)}</div>`;
     if (m.kept) html += `<div class="msg">Planning with an earlier model, chosen ${ago(m.kept)}. Nightly training waits until you retrain by hand.</div>`;
     const corr = S.status?.correction || {};
@@ -1143,6 +1170,7 @@ pages.model = async () => {
     <p class="hint" style="margin-bottom:0">${ex
       ? `Trying every level until ${fmtDay(ex.until, S.tz)} ${fmtTime(ex.until, S.tz)}: for each AC unit the highest level allowed takes turns every 3 hours, another one the next day at the same hour.`
       : `The plan mostly reaches for the highest level, so training rarely sees what the lower ones do (and after a change of the proxies' power control, not at all). For a few days, each AC unit then runs no higher than a level that takes turns every 3 hours. It may cost a little comfort; the nightly training after it learns from those days.`}</p></div>`;
+  html += `<div class="card"><h3>Defrosting</h3><div id="defrost"><p class="hint">Looking…</p></div></div>`;
   if ((m.models || []).length > 1) {
     html += `<div class="card"><h3>Earlier models</h3><div class="table-wrap"><table><tr><th>Trained</th><th class="num">Days</th><th class="num">Error on check days</th><th>Heat per level (kW)</th><th></th></tr>`;
     for (const e of m.models) {
@@ -1154,6 +1182,7 @@ pages.model = async () => {
     html += `</table></div><p class="hint">The last ten trained models. Going back to one plans with it from the next plan on; nightly training then waits until you retrain by hand, so it stays. The error compares models only roughly: each was checked on its own days.</p></div>`;
   }
   root.innerHTML = html;
+  api('defrost?days=14').then(drawDefrost).catch(e => { const b = $('#defrost'); if (b) b.innerHTML = `<p class="hint">${esc(e.message)}</p>`; });
   const exploreSet = days => api('model/explore', { method: 'POST', body: JSON.stringify({ days }) }).then(() => pages.model()).catch(e => alert(e.message));
   if ($('#explore')) $('#explore').onclick = () => exploreSet(+$('#explore-days').value || 3);
   if ($('#explore-stop')) $('#explore-stop').onclick = () => exploreSet(0);
@@ -1423,6 +1452,7 @@ pages.settings = async () => {
   html += section('power', `<div class="card">
     ${group('Outside', `<div class="fields wide">
       ${field('Outdoor thermometer', 'mapping.outdoor', 'temp', 'Best one in the shade: one in the sun reads high in the afternoon (on a south balcony up to 5 K), and the model takes that for warm weather. Without one, the weather entity’s temperature is used.')}
+      ${field('Outdoor unit’s thermometer', 'mapping.outdoor_unit', 'temp', 'The outdoor unit’s own, if Home Assistant has it: it reports only while the unit runs. Then, once the unit has run a few minutes, its reading is the outside temperature (less what its own air adds, learned against the thermometer above in the dark); otherwise the thermometer above, less what the sun adds to it (learned where both read in daylight). Learned at each training; until there is enough of both, the thermometer above as it is.')}
       ${field('Weather (forecast)', 'mapping.weather', 'weather', 'For the hours ahead: the outdoor temperature and the clouds, from which the sun on each side of the apartment is reckoned.')}
       <label class="field">${lab('Latitude', 'For the sun’s path. Empty: Home Assistant’s.')}<input type="number" step="0.1" id="lat" value="${C.location?.lat ?? ''}"></label>
       <label class="field">${lab('Longitude', 'For the sun’s path. Empty: Home Assistant’s.')}<input type="number" step="0.1" id="lon" value="${C.location?.lon ?? ''}"></label></div>`)}

@@ -74,6 +74,9 @@ def collect(config, store, meta: dict, days: float = 30, plans_days: float = 3) 
         "config": cfg, "params": store.get("params"), "report": store.get("report"),
         "fan_modes": store.get("fan_modes"), "price_history": store.get("price_history"),
         "plans": store.plans(p0, now), "decisions": store.decisions(p0, now),
+        # the phase minute by minute, the last week: for finding the outdoor unit's defrosts
+        "minutes": {e: rows for e in [config.mapping.get("phase")] if e
+                    and (rows := store.rows(e, int(now - min(days, 7) * 864e5), now, before=False))},
     }
 
 

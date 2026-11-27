@@ -385,3 +385,62 @@ def test_times_not_to_train_on_are_left_out():
     assert "gas heating" in g.notes[-1]
     days_after = split_days(g)[0] + split_days(g)[1]
     assert len(days_after) < len(days_before)
+
+
+def test_outdoor_from_the_units_thermometer_and_the_sunny_one():
+    """The unit's reads 1 K warm while it runs; the balcony's 3 K per kW/m² of sun on the south
+    facade. Learned from where both read, the outside comes out right either way."""
+    from climate_optimizer.model.outdoor import blend, fit, fresh_steps
+
+    rng = np.random.default_rng(3)
+    K = 288 * 3
+    h = (np.arange(K) * 5 / 60) % 24
+    true = 2.0 + 3.0 * np.sin((h - 9) / 24 * 2 * np.pi)
+    south = np.clip(np.sin((h - 6) / 12 * np.pi), 0, None) * 0.6  # kW/m², daytime
+    sol = np.column_stack([0.1 * south, 0.0 * south, south, 0.0 * south])
+    balcony = true + 3.0 * south + rng.normal(0, 0.1, K)
+    running = (np.arange(K) // 6) % 3 == 0  # half an hour on, an hour off
+    unit = np.where(running, true + 1.0 + rng.normal(0, 0.1, K), np.nan)
+    fresh = fresh_steps(running)
+    f = fit(balcony, unit, fresh, sol)
+    assert f["offset"] == pytest.approx(1.0, abs=0.1)
+    assert f["sun"][2] + 0.1 * f["sun"][0] == pytest.approx(3.0, abs=0.3)
+    out = blend(balcony, unit, fresh, sol, f)
+    assert np.abs(out - true).mean() < 0.15 and np.abs(balcony - true).mean() > 0.5
+    # too little of it: the balcony's as it is
+    assert fit(balcony, unit, fresh & (np.arange(K) < 20), sol) is None
+    assert blend(balcony, unit, fresh, sol, None) is balcony
+
+
+def test_the_grid_takes_the_outdoor_units_thermometer():
+    layout = default_layout()
+    r = synthetic.run(days=3, seed=5, realism=False, layout=layout, params=default_params(layout))
+    ex = json.loads(json.dumps(synthetic.to_export(r)))
+    m = synthetic.mapping_for(layout)
+    g0 = build_grid(parse_rows(ex), layout, m)
+    # the unit's thermometer: 1 K warm, and only while some AC unit runs
+    run = np.max([f.sum(axis=(1, 2)) for f in g0.ac_frac.values()], axis=0) > 0.5
+    ex["stats_5min"]["sensor.aussen_klima"] = [[int(t), round(float(v) + 1.0, 2)] for t, v, on in zip(g0.t, g0.tout, run) if on]
+    g1 = build_grid(parse_rows(ex), layout, {**m, "outdoor_unit": "sensor.aussen_klima"})
+    assert g1.outdoor_fit and g1.outdoor_fit["offset"] == pytest.approx(1.0, abs=0.15)
+    assert np.nanmean(np.abs(g1.tout - g0.tout)) < 0.2
+
+
+def test_defrosts_are_found_in_the_phase():
+    from climate_optimizer.model.defrost import detect, summary
+
+    n = 300
+    t = np.arange(n) * 60_000.0
+    kw = np.full(n, 2.2)
+    run = np.ones(n, bool)
+    kw[50:58] = 0.5  # a defrost: eight minutes at a fraction
+    kw[120:122] = 0.4  # and a short one
+    kw[200:240] = 0.3  # forty minutes low: the room was warm enough, not a defrost
+    run[260:] = False  # the units stopped: nothing to find
+    kw[262:270] = 0.1
+    tout = np.full(n, -1.5)
+    ev = detect(t, kw, run, tout)
+    assert [(e["start"] // 60_000, e["minutes"]) for e in ev] == [(50, 8), (120, 2)]
+    assert ev[0]["ran_min"] == 50 and ev[1]["ran_min"] == 120 - 58 and ev[0]["tout"] == -1.5
+    b, = summary(ev, run, tout)
+    assert b["count"] == 2 and b["from"] == -2.0 and b["running_h"] == pytest.approx(260 / 60, abs=0.1)

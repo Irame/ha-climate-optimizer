@@ -603,6 +603,8 @@ def test_a_silent_thermometer_plans_from_its_last_reading(client):
     svc = client.svc
     p = svc.planner
     eid = p.cfg.mapping["zones"]["bedroom"]["thermometer"]
+    if _t.time() % 60 > 40:  # the demo reports every state anew at each minute: not in the middle of this
+        _t.sleep(61.0 - _t.time() % 60)
     now = int(_t.time() * 1000)
     svc.store.add_rows(eid, [[now - 20 * 60_000, 15.2]])
     _see(svc)
@@ -996,3 +998,41 @@ def test_away_puts_every_room_in_one_function_until_then(client):
     finally:
         client.delete("/api/away")
     assert client.get("/api/away").json()["away"] is None
+
+
+def test_outdoor_now_from_the_outdoor_units_thermometer(client, monkeypatch):
+    import time as _t
+    from datetime import datetime, timezone
+
+    svc = client.svc
+    p = svc.planner
+    m = dict(svc.cfgs.config.mapping)
+    monkeypatch.setattr(svc.cfgs.config, "mapping", {**m, "outdoor_unit": "sensor.aussen_klima"})
+    svc.store.put("outdoor_fit", {"offset": 1.0, "sun": [0.0, 0.0, 3.0, 0.0], "dark": 100, "lit": 100})
+    try:
+        now = _t.time() * 1000
+        bal = p.live(m.get("outdoor"))
+        svc.collector.states["sensor.aussen_klima"] = {"state": "4.5", "last_updated": datetime.now(timezone.utc).isoformat()}
+        p._answered["living"] = [True, now - 20 * 60_000, now, "heat"]  # on for 20 minutes
+        assert p.outdoor_now(now) == pytest.approx(3.5)
+        p._answered["living"] = [False, now - 20 * 60_000, now, None]
+        saved = {}
+        for u in ("office", "bedroom", "living"):  # nothing running: the other, less the sun on it
+            e = m["units"][u]["proxy"]
+            saved[e] = st = svc.collector.states.get(e) or {}
+            svc.collector.states[e] = {**st, "attributes": {**(st.get("attributes") or {}), "hvac_action": "idle"}}
+        assert p.outdoor_now(now) <= bal + 1e-9
+        svc.collector.states.update(saved)
+    finally:
+        svc.store.put("outdoor_fit", None)
+        svc.collector.states.pop("sensor.aussen_klima", None)
+        p._answered.pop("living", None)
+
+
+def test_defrosts_are_listed(client):
+    d = client.get("/api/defrost?days=3").json()
+    assert {"days", "events", "bands"} <= set(d) and d["days"] == 3
+    import gzip as _gz
+
+    diag = json.loads(_gz.decompress(client.get("/api/diagnostics?days=3").content))
+    assert set(diag["minutes"]) <= {client.svc.cfgs.config.mapping.get("phase")}

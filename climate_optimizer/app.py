@@ -434,6 +434,14 @@ def create_app(service: Service | None = None, data_dir: Path | None = None) -> 
         key = ("energy_days", days, s.cfgs.config.model_dump_json(), json.dumps(s.store.get("forecasts") or {}, sort_keys=True))
         return _json(await s.computed.get(key, lambda: energy_days(s, days)))
 
+    @app.get("/api/defrost", dependencies=[Depends(auth)])
+    async def defrost(days: int = 14):
+        """The outdoor unit's defrosts, as found in its phase's draw (not yet planned with)."""
+        s = svc()
+        days = max(1, min(days, s.cfgs.config.history_days))
+        key = ("defrost", days, s.cfgs.config.model_dump_json())
+        return _json(await s.computed.get(key, lambda: defrost_data(s, days), ttl=600.0))
+
     @app.get("/api/tariffs/compare", dependencies=[Depends(auth)])
     async def tariffs_compare(days: int = 30):
         """What the household's electricity of the last days cost, and what it would have
@@ -682,6 +690,56 @@ def history_data(s, hours: float) -> bytes:
     out["predicted_1h"] = pred
     out["plan_took"] = took
     return _json(out).body
+
+
+def defrost_minutes(store, mapping: dict, meta: dict, layout, start: int, end: int):
+    """One-minute steps from start to end: minute starts (ms), the outdoor unit's phase (kW), some AC
+    unit heating (its proxy says so), the outside temperature (the weather's: no sun on it)."""
+    t = np.arange(int(start // MIN * MIN), int(end), MIN, dtype=float)
+    kw = np.full(len(t), np.nan)
+    if not len(t):
+        return t, kw, np.zeros(0, bool), kw
+    ph = mapping.get("phase")
+    if ph and (s := store.series(ph, int(t[0]), int(end))) is not None:
+        st, sv = s
+        i = np.searchsorted(st, t, side="right") - 1
+        ok = (i >= 0) & (t - st[np.clip(i, 0, None)] < 5 * MIN)
+        from .model.dataset import _unit_w
+        kw[ok] = sv[i[ok]] * _unit_w(meta, ph)
+    run = np.zeros(len(t), bool)
+    for u in layout.units:
+        prox = ((mapping.get("units") or {}).get(u.id) or {}).get("proxy")
+        if u.kind != "ac" or not prox:
+            continue
+        rows = store.rows(prox, int(t[0]), int(end))
+        if not rows:
+            continue
+        rt = np.array([float(r[0]) for r in rows])
+        act = np.array([len(r) > 4 and r[4] in ("heating", "preheating", "defrosting") for r in rows])
+        i = np.searchsorted(rt, t, side="right") - 1
+        run |= (i >= 0) & act[np.clip(i, 0, None)]
+    tout = np.full(len(t), np.nan)
+    w = mapping.get("weather")
+    if w and (rows := store.rows(w, int(t[0]), int(end))):
+        wt = np.array([float(r[0]) for r in rows])
+        wv = np.array([float(r[2]) if len(r) > 2 and isinstance(r[2], (int, float)) else np.nan for r in rows])
+        i = np.searchsorted(wt, t, side="right") - 1
+        tout = np.where(i >= 0, wv[np.clip(i, 0, None)], np.nan)
+    return t, kw, run, tout
+
+
+def defrost_data(s, days: int) -> dict:
+    """Defrosts found over the last days (model/defrost.py), and how often by outside temperature."""
+    from .model.defrost import detect, summary
+    p = s.planner
+    layout, _ = p.model()
+    end = time.time() * 1000
+    t, kw, run, tout = defrost_minutes(s.store, p.mapping(), s.collector.meta, layout, int(end - days * 864e5), int(end))
+    if not np.isfinite(kw).any():
+        return {"days": days, "events": [], "bands": [], "error": "no phase recorded: set the outdoor unit's phase in Settings"}
+    ev = detect(t, kw, run, tout)
+    return {"days": days, "events": ev[-60:], "count": len(ev), "running_h": round(float(run.sum()) / 60, 1),
+            "bands": summary(ev, run, tout)}
 
 
 def compare_tariffs(s, days: int) -> dict:
