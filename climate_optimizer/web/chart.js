@@ -317,7 +317,16 @@ function idxAt(ts, t, step) {
 }
 
 // A plain XY line chart (comfort cost curves).
-export function curveChart(container, { series, marks = [], dots = [], hlines = [], domain, yDomain, height = 150, xFmt = v => v, yFmt = v => v.toFixed(2) }) {
+export function curveChart(container, opts) {
+  // hidden (the advanced view's, while the simple one shows): no width to go by, and drawn at a
+  // guess it would be stretched to fit later, its text too. Drawn once it is shown instead.
+  if (!container.clientWidth && typeof ResizeObserver !== 'undefined') {
+    container.innerHTML = '';
+    const ro = new ResizeObserver(() => { if (container.clientWidth) { ro.disconnect(); curveChart(container, opts); } });
+    ro.observe(container);
+    return null;
+  }
+  const { series, marks = [], dots = [], hlines = [], domain, yDomain, height = 150, xFmt = v => v, yFmt = v => v.toFixed(2) } = opts;
   container.innerHTML = '';
   const width = Math.max(240, container.clientWidth || 420);
   const L = 48, R = 8, T = 8, B = 26;

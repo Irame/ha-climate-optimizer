@@ -119,7 +119,13 @@ function setMode(m) {
   document.querySelectorAll('#mode-switch [data-mode]').forEach(b => { b.classList.toggle('active', b.dataset.mode === m); b.setAttribute('aria-pressed', b.dataset.mode === m); });
 }
 setMode(mode());
-document.querySelectorAll('#mode-switch [data-mode]').forEach(b => b.onclick = () => setMode(b.dataset.mode));
+document.querySelectorAll('#mode-switch [data-mode]').forEach(b => b.onclick = () => {
+  if (b.dataset.mode === mode()) return;
+  setMode(b.dataset.mode);
+  // charts drawn while hidden had no width to go by (and came out stretched, their text too): drawn again
+  if (current === 'model') pages.model().catch(() => { });
+  else if (current === 'comfort') pages.comfort(true).catch(() => { });
+});
 let current = null;
 function route() {
   const name = (location.hash || '#dashboard').slice(1);
