@@ -81,6 +81,10 @@ def test_schedule_preview_and_history(client):
     assert "error" not in h, h.get("error")
     assert len(h["t"]) > 200 and set(h["temp"]) >= {"office", "living"}
     assert h["prices"]
+    assert "decisions" not in h  # a fortnight of them was most of the answer, and nothing used it
+    assert client.get("/api/history?hours=24").content == client.get("/api/history?hours=24").content  # kept a minute
+    r = client.get("/static/app.js")
+    assert r.headers.get("content-encoding") == "gzip" and "pages" in r.text  # compressed, for a phone over a VPN
 
 
 def test_history_shows_how_long_plans_took(client):

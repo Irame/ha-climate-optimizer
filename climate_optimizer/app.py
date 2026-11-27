@@ -6,6 +6,7 @@ import asyncio
 import bisect
 import contextlib
 import gzip
+import inspect
 import json
 import logging
 import math
@@ -17,6 +18,7 @@ from pathlib import Path
 import numpy as np
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from .collector import Collector, tracked_entities
@@ -45,13 +47,14 @@ class Computed:
         self.done: dict = {}  # key -> (when, value)
         self.locks: dict = {}
 
-    async def get(self, key, fn):
+    async def get(self, key, fn, ttl: float | None = None):
+        ttl = self.ttl if ttl is None else ttl
         hit = self.done.get(key)
-        if hit and time.time() - hit[0] < self.ttl:
+        if hit and time.time() - hit[0] < ttl:
             return hit[1]
         async with self.locks.setdefault(key, asyncio.Lock()):
             hit = self.done.get(key)
-            if hit and time.time() - hit[0] < self.ttl:
+            if hit and time.time() - hit[0] < ttl:
                 return hit[1]
             val = await asyncio.to_thread(fn)
             self.done[key] = (time.time(), val)
@@ -170,6 +173,12 @@ def create_app(service: Service | None = None, data_dir: Path | None = None) -> 
         await svc.close()
 
     app = FastAPI(title="Climate optimizer", lifespan=lifespan)
+    # answers compressed: over a VPN or a phone's connection the page, the model's report and a
+    # fortnight of history come in a fraction of the time (the diagnostics are compressed already)
+    gz = {"minimum_size": 1000, "compresslevel": 5}
+    if "exclude_content_types" in inspect.signature(GZipMiddleware.__init__).parameters:
+        gz["exclude_content_types"] = ("text/event-stream", "application/gzip")
+    app.add_middleware(GZipMiddleware, **gz)
 
     @app.middleware("http")
     async def fresh_ui(request: Request, call_next):
@@ -324,52 +333,14 @@ def create_app(service: Service | None = None, data_dir: Path | None = None) -> 
 
     @app.get("/api/history", dependencies=[Depends(auth)])
     async def history(hours: float = 48):
+        """Worked out in a thread (a fortnight of minutes takes seconds on a small computer, and
+        the proxies' commands must not wait for it), and kept a minute: switching back to a
+        range just seen is at once. A new plan asks anew."""
         s = svc()
-        cfg = s.cfgs.config
-        p = s.planner
-        hours = float(min(max(hours, 3), 24 * cfg.history_days))
-        now = int(time.time() * 1000)
-        start = int(now - hours * 3.6e6)
-        layout, _ = p.model()
-        ex = s.store.export(tracked_entities(cfg.mapping), start, now, s.collector.meta, {**p.location(), "tz": str(p.tz())})
-        out: dict = {"start": start, "end": now}
-        try:
-            g = build_grid(parse_rows(ex), layout, p.mapping(), start=start, min_hours=1)
-        except ValueError as e:
-            out["error"] = str(e)
-        else:
-            out.update({
-                "t": g.t.astype(np.int64).tolist(),
-                "temp": {z: _r(g.T[:, i], 2) for i, z in enumerate(layout.zone_ids)},
-                "tout": _r(g.tout, 2),
-                "ghi": _r(g.ghi * 1000, 0), "cloud": _r(g.cloud * 100, 0),
-                "units": {u: {"heat": _r(f[:, 0].sum(1), 2), "cool": _r(f[:, 1].sum(1), 2),
-                              "level": _r((f.sum(1) * np.arange(f.shape[2])).sum(1) / np.maximum(1e-9, f.sum((1, 2))), 2)}
-                          for u, f in g.ac_frac.items()},
-                "heater": {u: _r(v, 3) for u, v in g.heater_kw.items()},
-                "phase": _r(g.phase, 3),
-                "open": {z: _r(g.open[:, j], 2) for j, z in enumerate(layout.window_zones)},
-            })
-        ph = s.store.get("price_history") or {}
-        out["prices"] = [[int(k), v[0], v[1]] for k, v in sorted(ph.items(), key=lambda x: int(x[0])) if int(k) >= start - 3.6e6]
-        out["decisions"] = s.store.decisions(start, now + 1)
-        # what the plans predicted an hour ahead, against what came
-        pred: dict = {}
-        took: list = []  # how long each plan took: [t, seconds, solver limit, [[what, s, status], ...], failed, [steps, on/off]]
-        for rec in s.store.plans(start - 3_600_000, now):
-            if rec["t"] >= start and isinstance(rec.get("seconds"), (int, float)):
-                took.append([rec["t"], rec["seconds"], rec.get("limit"), rec.get("solves") or [], rec.get("failed"), rec.get("steps")])
-            times = rec.get("times")
-            if not isinstance(times, list) or len(times) < 2:
-                continue
-            k = int(np.searchsorted(times, times[0] + 3_600_000))
-            if k >= len(times):
-                continue
-            for z, a in (rec.get("temp") or {}).items():
-                pred.setdefault(z, []).append([times[k], a[k]])
-        out["predicted_1h"] = pred
-        out["plan_took"] = took
-        return _json(out)
+        hours = float(min(max(hours, 3), 24 * s.cfgs.config.history_days))
+        key = ("history", hours, s.planner.state.created, s.cfgs.config.model_dump_json())
+        body = await s.computed.get(key, lambda: history_data(s, hours), ttl=60.0)
+        return Response(body, media_type="application/json")
 
     @app.post("/api/airing/skip", dependencies=[Depends(auth)])
     async def skip_airing(body: dict):
@@ -600,6 +571,54 @@ def retrain_due(done_s: float, now: datetime, hour: int) -> bool:
     if now.hour != hour:
         return False
     return done_s < now.replace(minute=0, second=0, microsecond=0).timestamp()
+
+
+def history_data(s, hours: float) -> bytes:
+    """The History page's data over the last hours, as JSON."""
+    cfg = s.cfgs.config
+    p = s.planner
+    hours = float(min(max(hours, 3), 24 * cfg.history_days))
+    now = int(time.time() * 1000)
+    start = int(now - hours * 3.6e6)
+    layout, _ = p.model()
+    ex = s.store.export(tracked_entities(cfg.mapping), start, now, s.collector.meta, {**p.location(), "tz": str(p.tz())})
+    out: dict = {"start": start, "end": now}
+    try:
+        g = build_grid(parse_rows(ex), layout, p.mapping(), start=start, min_hours=1)
+    except ValueError as e:
+        out["error"] = str(e)
+    else:
+        out.update({
+            "t": g.t.astype(np.int64).tolist(),
+            "temp": {z: _r(g.T[:, i], 2) for i, z in enumerate(layout.zone_ids)},
+            "tout": _r(g.tout, 2),
+            "ghi": _r(g.ghi * 1000, 0), "cloud": _r(g.cloud * 100, 0),
+            "units": {u: {"heat": _r(f[:, 0].sum(1), 2), "cool": _r(f[:, 1].sum(1), 2),
+                          "level": _r((f.sum(1) * np.arange(f.shape[2])).sum(1) / np.maximum(1e-9, f.sum((1, 2))), 2)}
+                      for u, f in g.ac_frac.items()},
+            "heater": {u: _r(v, 3) for u, v in g.heater_kw.items()},
+            "phase": _r(g.phase, 3),
+            "open": {z: _r(g.open[:, j], 2) for j, z in enumerate(layout.window_zones)},
+        })
+    ph = s.store.get("price_history") or {}
+    out["prices"] = [[int(k), v[0], v[1]] for k, v in sorted(ph.items(), key=lambda x: int(x[0])) if int(k) >= start - 3.6e6]
+    # what the plans predicted an hour ahead, against what came
+    pred: dict = {}
+    took: list = []  # how long each plan took: [t, seconds, solver limit, [[what, s, status], ...], failed, [steps, on/off]]
+    for rec in s.store.plans(start - 3_600_000, now):
+        if rec["t"] >= start and isinstance(rec.get("seconds"), (int, float)):
+            took.append([rec["t"], rec["seconds"], rec.get("limit"), rec.get("solves") or [], rec.get("failed"), rec.get("steps")])
+        times = rec.get("times")
+        if not isinstance(times, list) or len(times) < 2:
+            continue
+        k = int(np.searchsorted(times, times[0] + 3_600_000))
+        if k >= len(times):
+            continue
+        for z, a in (rec.get("temp") or {}).items():
+            pred.setdefault(z, []).append([times[k], a[k]])
+    out["predicted_1h"] = pred
+    out["plan_took"] = took
+    return _json(out).body
 
 
 def compare_tariffs(s, days: int) -> dict:
