@@ -324,7 +324,8 @@ function overrideText(o) {
   if (o.reached) return `${t} · reached, held until ${fmtTime(o.ends_at, S.tz)}`;
   const by = o.ready_at ? ` by ${fmtTime(o.ready_at, S.tz)}` : '';
   const then = o.until ? `, held until ${fmtTime(o.until, S.tz)}` : o.hold_min ? `, then held ${o.hold_min >= 60 ? num(o.hold_min / 60, 1) + ' h' : num(o.hold_min, 0) + ' min'}` : ', then back to the plan';
-  return t + by + then + levelText(o);
+  const planned = !o.until && o.planned_until ? ` · planned until ${fmtTime(o.planned_until, S.tz)}` : '';
+  return t + by + then + planned + levelText(o);
 }
 function levelText(o) {
   if (o.max_level === null || o.max_level === undefined) return '';

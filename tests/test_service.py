@@ -344,6 +344,8 @@ def test_room_override_until_reached(client):
     r = client.post("/api/plan").json()  # the next plan knows from this one when it gets there
     reach = svc.planner.overrides.reach_times(t[0], {"living": 20.0}, svc.planner.state.plan)
     assert reach[o["id"]] < t[0] + 6 * 3.6e6
+    shown = client.get("/api/status").json()["overrides"][0]
+    assert t[0] < shown["planned_until"] < t[0] + 6 * 3.6e6  # the overview says until when
     # reached: back to the plan as it was
     world.x[zi] = 23.0
     _see(svc)
@@ -1036,3 +1038,30 @@ def test_defrosts_are_listed(client):
 
     diag = json.loads(_gz.decompress(client.get("/api/diagnostics?days=3").content))
     assert set(diag["minutes"]) <= {client.svc.cfgs.config.mapping.get("phase")}
+
+
+def test_a_target_is_reached_in_the_plan_before_as_far_as_it_gets():
+    """The plan aims at the edge of the target's deadband (and may stay a hair short of it, or
+    further where heat is dear or short): reached there, or where it gets no nearer; held without
+    getting nearer, soon; a plan before that did not hold the target at all: a guess."""
+    import types
+
+    from climate_optimizer.overrides import MIN, Overrides
+    from climate_optimizer.store import Store
+
+    ov = Overrides(Store(":memory:"))
+    now = 1_800_000_000_000.0
+    o = ov.add_target("living", 23.0, now, 20.5, hold_min=30)
+    t = now + np.arange(0, 49) * 5 * MIN  # four hours of five-minute steps
+    rise = lambda top: np.minimum(20.5 + np.arange(49) * 0.1, top)  # 1.2 K an hour, up to top
+
+    def prev(temp, comfort=23.0):
+        return types.SimpleNamespace(t=t, temp={"living": temp}, comfort={"living": np.full(48, comfort)})
+
+    hour = lambda x: round((x - now) / 3.6e6, 2)
+    assert hour(ov.reach_times(now, {}, prev(rise(22.7999)))[o.id]) == pytest.approx(23 * 5 / 60, abs=0.09)  # a hair short
+    got = ov.reach_times(now, {}, prev(rise(22.4)))[o.id]  # well short: where it gets no nearer
+    assert hour(got) == pytest.approx(19 * 5 / 60, abs=0.09)
+    assert hour(ov.reach_times(now, {}, prev(np.full(49, 20.5)))[o.id]) == 0.5  # held, no nearer: soon
+    assert hour(ov.reach_times(now, {"living": 20.5}, prev(rise(23.0), comfort=21.0))[o.id]) == 2.5  # not held: 1 K an hour
+    assert ov.plan_end(o, now, {o.id: now + 3.6e6}) == now + 3.6e6 + 45 * MIN  # then held half an hour, and a quarter more

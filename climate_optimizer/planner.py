@@ -120,6 +120,7 @@ class Planner:
         from collections import deque
         self._plan_took: deque = deque(maxlen=24)  # seconds the last plans took, all in (for when to start them)
         self.planning: dict | None = None  # the plan under way: since when, at what stage
+        self.reach: dict = {}  # override id -> when the last plan had its room get to its target
         self.waiting = 0  # plans asked for while one is under way
         self._answered: dict[str, list] = {}  # unit -> [on, since (ms), last answered (ms)], as told the proxy
         self._wake: asyncio.Task | None = None
@@ -609,6 +610,7 @@ class Planner:
             log.info("override over: %s %s (%s)", o.kind, o.zone or o.unit, why)
         prev = self.state.plan if self.state.plan is not None and now_ms - (self.state.created or 0) < 15 * MIN else None
         reach = self.overrides.reach_times(now_ms, temps, prev)  # a target is held until reached, not the whole plan
+        self.reach = reach  # for the overview: until when the plan holds each
         res = resolve(step_starts, step_ends, zids, [u.id for u in layout.units], cfg.defaults, cfg.rule_objs(),
                       events + self.away_specs(now_ms, tz) + self.overrides.specs(now_ms, layout, tz, reach))
 

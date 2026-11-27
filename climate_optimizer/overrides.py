@@ -31,6 +31,9 @@ REACHED_K = 0.2  # within this of the target counts as reached
 GIVE_UP_H = 12.0  # a target not reached in this long is dropped
 REACH_RATE_K_H = 1.0  # a first guess how fast a room gets there (the next plan knows better)
 REACH_MARGIN_MIN = 15.0  # the plan holds a target this much past when it should be reached
+REACH_SLACK_K = 0.1  # the plan aims at the edge of the target's deadband, and may stay a hair short of it
+PLATEAU_K = 0.1  # within this of the most the plan gets a room there: as far as it goes
+PLATEAU_RISE_K = 0.3  # (when it gets it this much nearer at all)
 
 
 @dataclass
@@ -232,7 +235,9 @@ class Overrides:
 
     def reach_times(self, now_ms: float, temps: dict[str, float], prev=None) -> dict[str, float]:
         """When each room's target not yet reached should be (ms, by override id): where the plan
-        before has the room get there, else a first guess at REACH_RATE_K_H."""
+        before has the room get there, or as far as it gets it (a plan aims at the edge of the
+        target's deadband, and with dear electricity or too little heat stays short of it), while
+        it held the target; without a plan before, a first guess at REACH_RATE_K_H."""
         out = {}
         for o in self.items:
             if o.kind != "target" or o.ends_at() is not None:
@@ -240,16 +245,43 @@ class Overrides:
             frm = max(o.start, now_ms)
             got = None
             if prev is not None and o.zone in prev.temp:
-                tt, temp = np.asarray(prev.t, float), np.asarray(prev.temp[o.zone], float)
-                ok = (tt >= frm - 5 * MIN) & ((temp >= o.target - REACHED_K) if o.direction == "up" else (temp <= o.target + REACHED_K))
-                if ok.any():
-                    got = float(tt[np.flatnonzero(ok)[0]])
-            if got is None:
+                held, got = self._reached_in(o, prev, frm)
+                if held and got is None:
+                    got = frm + 30 * MIN  # the plan before holds it but gets no nearer: from now on, soon
+            if got is None:  # no plan before that held it (the first one after it was asked for): a guess
                 t_now = temps.get(o.zone)
                 gap = abs(o.target - t_now) if t_now is not None and np.isfinite(t_now) else 2.0
                 got = frm + float(np.clip(gap / REACH_RATE_K_H, 0.5, GIVE_UP_H)) * 3.6e6
             out[o.id] = max(got, frm)
         return out
+
+    @staticmethod
+    def _reached_in(o: Override, prev, frm: float) -> tuple[bool, float | None]:
+        """Whether the plan before held the target, and where it has the room at it (within its
+        deadband and a hair), or as near as it gets it, over the steps it held it from frm on."""
+        tt = np.asarray(prev.t, float)
+        end_t, temp = tt[1:], np.asarray(prev.temp[o.zone], float)[1:]  # each step's end
+        win = end_t >= frm - 5 * MIN
+        comf = np.asarray(prev.comfort.get(o.zone, []), float) if hasattr(prev, "comfort") else np.array([])
+        if len(comf) != len(end_t):
+            return False, None
+        held = win & (np.abs(comf - o.target) < 0.01)
+        if not held.any():
+            return False, None
+        idx = np.flatnonzero(held)  # the first stretch the plan held it
+        stop = np.flatnonzero(np.diff(idx) > 1)
+        idx = idx[: stop[0] + 1] if len(stop) else idx
+        idx = idx[np.isfinite(temp[idx])]
+        if not len(idx):
+            return True, None
+        sgn = 1.0 if o.direction == "up" else -1.0
+        x = sgn * temp[idx]  # towards the target, up either way
+        near = idx[x >= sgn * o.target - REACHED_K - REACH_SLACK_K]
+        if len(near):
+            return True, float(end_t[near[0]])
+        if x.max() - x[0] >= PLATEAU_RISE_K:  # as far as it goes
+            return True, float(end_t[idx[np.flatnonzero(x >= x.max() - PLATEAU_K)[0]]])
+        return True, None
 
     def caps(self, unit: str, zone: str | None, t: np.ndarray, now_ms: float, reach: dict | None = None) -> np.ndarray:
         """Per plan step, the highest fan level an override allows the unit (nan: no say): a run's

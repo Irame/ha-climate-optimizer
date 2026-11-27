@@ -248,7 +248,7 @@ def create_app(service: Service | None = None, data_dir: Path | None = None) -> 
                       "training": s.trainer.running, "progress": s.trainer.progress(), "error": s.trainer.error},
             "backfill": s.collector.backfill_status, "units": units, "zones": zones,
             "outdoor": p.live(cfg.mapping.get("outdoor")), "uptime_s": time.time() - s.started, "tz": str(p.tz()),
-            "build": BUILD, "overrides": p.overrides.list(), "correction": p.correction(), "away": p.away(),
+            "build": BUILD, "overrides": overrides_shown(p, now), "correction": p.correction(), "away": p.away(),
             "plan_lead_s": round(p.plan_lead(), 0),
         })
 
@@ -601,6 +601,18 @@ def create_app(service: Service | None = None, data_dir: Path | None = None) -> 
             return FileResponse(WEB / "index.html")
 
     return app
+
+
+def overrides_shown(p, now: float) -> list[dict]:
+    """The overrides, a room's target with until when the plan holds it (planned_until)."""
+    out = []
+    for o in list(p.overrides.items):
+        d = o.to_dict()
+        if o.kind == "target":
+            end = p.overrides.plan_end(o, now, p.reach)
+            d["planned_until"] = int(end) if end < now + 2 * 864e5 else None
+        out.append(d)
+    return out
 
 
 def level_of(v, unit_ids: list[str], layout, mapping: dict) -> int | None:
