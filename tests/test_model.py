@@ -485,3 +485,40 @@ def test_defrosts_right_after_a_stop():
     assert st[0]["minutes"] == 4  # back at rest four minutes after the stop
     b, = summary(ev + st, run, tout)
     assert b["count"] == 3 and b["after_stop"] == 2 and b["minutes"] == 8  # how long: the one in the run
+
+
+def test_room_size_and_rated_capacity_set_where_training_starts():
+    """A room's size gives its heat stores, a unit's rated capacity its top level; the priors keep
+    nearer to them. A layout without them stays as it was."""
+    from climate_optimizer.model.fit import param_list
+    from climate_optimizer.model.layout import Layout, default_layout, default_params
+
+    d = default_layout().to_dict()
+    assert Layout.from_dict(d).to_dict() == d
+    assert not {"area_m2", "height_m", "rated_kw"} & {k for x in d["zones"] + d["units"] for k in x}
+    plain = default_params(Layout.from_dict(d))
+    zones = {z["id"]: z for z in d["zones"]}
+    zones["living"].update(area_m2=30, height_m="3.2")
+    zones["bedroom"].update(area_m2=14, height_m="")
+    next(u for u in d["units"] if u["id"] == "living")["rated_kw"] = 3.5
+    lay = Layout.from_dict(d)
+    assert lay.to_dict() == Layout.from_dict(lay.to_dict()).to_dict()
+    p = default_params(lay)
+    z = {x.id: x for x in lay.zones}
+    assert z["bedroom"].height_m is None and z["bedroom"].volume_m3 == 35
+    assert p.zones["bedroom"]["Ca"] == pytest.approx(plain.zones["office"]["Ca"], rel=0.02)  # 14 m²: as a typical room
+    assert p.zones["living"]["Ca"] > 2.5 * p.zones["bedroom"]["Ca"]
+    assert p.zones["living"]["Cm"] == pytest.approx(30 / 14 * p.zones["bedroom"]["Cm"])
+    assert p.zones["living"]["Hwo"] == plain.zones["living"]["Hwo"]  # losses outside: as they were
+    assert p.zones["office"] == plain.zones["office"]
+    assert p.units["living"]["heat"][-1] == 3.5 and p.units["living"]["heat"][0] == pytest.approx(0.35 * 3.5, abs=1e-3)
+    assert p.units["office"] == plain.units["office"]
+    pl = {x.path: x for x in param_list(lay, p)}
+    assert pl[("zones", "living", "Ca")].sigma < pl[("zones", "office", "Ca")].sigma
+    assert pl[("zones", "living", "Cw")].sigma == pl[("zones", "office", "Cw")].sigma
+    assert pl[("units", "living", "heat", 3)].measured < pl[("units", "office", "heat", 3)].measured
+    for bad in ({"area_m2": -3}, {"area_m2": "big"}, {"height_m": 40}):
+        dd = Layout.from_dict(d).to_dict()
+        dd["zones"][0].update(bad)
+        with pytest.raises(ValueError):
+            Layout.from_dict(dd)

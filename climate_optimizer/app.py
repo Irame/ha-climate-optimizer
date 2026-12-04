@@ -465,7 +465,7 @@ def create_app(service: Service | None = None, data_dir: Path | None = None) -> 
         try:
             new = s.cfgs.update(patch)
         except Exception as e:
-            raise HTTPException(422, str(e))
+            raise HTTPException(422, _config_error(e))
         await s.config_changed(old, new)
         return new.public()
 
@@ -702,6 +702,15 @@ def history_data(s, hours: float) -> bytes:
     out["predicted_1h"] = pred
     out["plan_took"] = took
     return _json(out).body
+
+
+def _config_error(e: Exception) -> str:
+    """What was wrong with a config, without the validator's wrapping."""
+    from pydantic import ValidationError
+    if not isinstance(e, ValidationError):
+        return str(e)
+    return "; ".join(f"{'.'.join(map(str, x['loc']))}: {x['msg'].removeprefix('Value error, ')}" if x["loc"] else
+                     x["msg"].removeprefix("Value error, ") for x in e.errors())
 
 
 def defrost_minutes(store, mapping: dict, meta: dict, layout, start: int, end: int):

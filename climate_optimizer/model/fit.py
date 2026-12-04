@@ -28,6 +28,8 @@ from .thermal import (DIST, _ffill, build, capacity_factor, carnot_heat, electri
                       plant_base, zone_summary)
 
 SOLAR_AIR = 0.3  # share of the sun through a window that warms the air at once, before training
+SIZED_SIGMA = {"Ca": 0.5, "Cm": 0.5}  # the priors of a room's air and surfaces when its size is given
+RATED_MEASURED = 0.5  # an AC unit's levels with its rated capacity given: priors three times as narrow
 FIT = dict(window_h=6.0, stride_h=3.0, every=3, sigma_t=0.25, sigma_p=0.3, burn_in_h=36.0, max_nfev=60,
            huber=1.5, prior_weight=10.0, eta_measured=0.5,
            # after the check, once more on every day, from the checked model; taken unless it
@@ -57,8 +59,10 @@ def param_list(layout: Layout, params: Params) -> list[P]:
     out: list[P] = []
     for z in layout.zones:
         zp = ("zones", z.id)
+        # with the room's size given, its air and surfaces start from it and stay nearer
+        sized = SIZED_SIGMA if z.area_m2 else {}
         for k, s in (("Ca", 0.8), ("Cm", 0.7), ("Cw", 0.7), ("Ham", 0.8), ("Hmw", 0.8)):
-            out.append(P(zp + (k,), "log", s))
+            out.append(P(zp + (k,), "log", sized.get(k, s)))
         out += [P(zp + ("Hwo",), "log", 0.9, 1e-3), P(zp + ("Hwn",), "log", 1.0, 1e-3), P(zp + ("H",), "log", 1.0, 1e-3),
                 P(zp + ("q",), "log", 1.2, 5e-3), P(zp + ("qc",), "lin", 0.05), P(zp + ("qs",), "lin", 0.05)]
         if z.windows:
@@ -68,8 +72,10 @@ def param_list(layout: Layout, params: Params) -> list[P]:
     for a, b in layout.links:
         out.append(P(("links", link_key(a, b)), "log", 0.9, 3e-3))
     for u in layout.ac_units:
+        # a rated capacity is a datasheet's word: the levels near it weigh as much as the phase measures them
+        m = RATED_MEASURED if u.rated_kw else 1.0
         for i in range(u.levels):
-            out.append(P(("units", u.id, "heat", i), "log" if i == 0 else "inc", 0.5, 0.05, measured=1.0))
+            out.append(P(("units", u.id, "heat", i), "log" if i == 0 else "inc", 0.5, 0.05, measured=m))
     out += [P(("plant", "Qmax"), "log", 0.5), P(("plant", "eta"), "log", 0.15, measured=FIT["eta_measured"]),
             P(("plant", "cap_slope"), "lin", 0.02),
             # the outdoor unit: its base shows in the power at low load, its limit where the power stops rising

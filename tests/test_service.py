@@ -59,6 +59,10 @@ def test_shadow_mode_defers(client):
 def test_config_validation_and_secrets(client):
     r = client.put("/api/config", json={"rules": [{"id": "x", "name": "x", "action": "comfort", "function": "nope"}]})
     assert r.status_code == 422
+    lay = client.get("/api/config").json()["layout"]
+    lay["zones"][0]["height_m"] = 40
+    r = client.put("/api/config", json={"layout": lay})
+    assert r.status_code == 422 and r.json()["detail"].startswith("layout: office: height_m is 40")  # said plainly
     client.put("/api/config", json={"ha": {"token": "secret"}})
     assert client.get("/api/config").json()["ha"]["token"] == "********"
     client.put("/api/config", json={"ha": {"token": "********"}})  # masked value keeps the stored one

@@ -240,11 +240,15 @@ button:disabled { opacity: 0.5; cursor: default; }
 .set-table td > select, .set-table td > input:not([type=checkbox]) { width: 100%; }
 .set-table .cell-lab { display: none; }
 .set-table td > .days, .set-table td > span.hint { display: flex; padding-top: 7px; }
-.set-table.rooms thead th:first-child { width: 12%; }
-.set-table.rooms thead th:nth-child(2) { width: 25%; }
-.set-table.rooms thead th:nth-child(3) { width: 32%; }
-.set-table.rooms thead th:nth-child(4) { width: 12%; }
+.set-table.rooms thead th:first-child { width: 11%; }
+.set-table.rooms thead th:nth-child(2) { width: 20%; }
+.set-table.rooms thead th:nth-child(3) { width: 25%; }
+.set-table.rooms thead th:nth-child(4) { width: 15%; }
+.set-table.rooms thead th:nth-child(5) { width: 15%; }
 .set-table.units thead th:first-child { width: 14%; }
+.set-table.units thead th:nth-child(4) { width: 12%; }
+.size-in { display: flex; align-items: center; gap: 4px; white-space: nowrap; font-size: 13px; color: var(--ink-2); }
+.size-in input { width: 0; flex: 1 1 52px; min-width: 44px; }
 .multi .chip { white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .multi .add { flex: 1 1 140px; }
 @media (max-width: 760px) {

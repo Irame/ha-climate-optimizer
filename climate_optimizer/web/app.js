@@ -1164,19 +1164,19 @@ pages.model = async () => {
     if (rep.power_note) html += `<div class="msg">${esc(rep.power_note)}</div>`;
     if (m.kept) html += `<div class="msg">Planning with an earlier model, chosen ${ago(m.kept)}. Nightly training waits until you retrain by hand.</div>`;
     const corr = S.status?.correction || {};
-    html += `<div class="card adv"><h3>Rooms</h3><div class="table-wrap"><table><tr><th>Room</th><th class="num">Error on check days</th><th class="num">Bias</th><th class="num">Heat stored</th><th class="num">Heat loss</th><th class="num">Time constant</th><th class="num">Model an hour on</th><th class="num">Correction</th></tr>`;
+    html += `<div class="card adv"><h3>Rooms</h3><div class="table-wrap"><table><tr><th>Room</th><th class="num">Size</th><th class="num">Error on check days</th><th class="num">Bias</th><th class="num">Heat stored</th><th class="num">Heat loss</th><th class="num">Time constant</th><th class="num">Model an hour on</th><th class="num">Correction</th></tr>`;
     L.zones.forEach((z, i) => {
       const zs = rep.zones?.[z.id] || {}, c = corr[z.id];
-      html += `<tr><td>${esc(z.name)}</td><td class="num">${num(rep.rmse_val?.[i], 2)} K</td><td class="num">${num(rep.bias_val?.[i], 2)} K</td><td class="num">${num(zs.C, 1)} kWh/K</td><td class="num">${num((zs.Hloss || 0) * 1000, 0)} W/K</td><td class="num">${num(zs.tau_h, 0)} h</td>
+      html += `<tr><td>${esc(z.name)}</td><td class="num">${z.area_m2 ? `${num(z.area_m2, 0)} m² × ${num(z.height_m || 2.5, 1)} m` : '–'}</td><td class="num">${num(rep.rmse_val?.[i], 2)} K</td><td class="num">${num(rep.bias_val?.[i], 2)} K</td><td class="num">${num(zs.C, 1)} kWh/K</td><td class="num">${num((zs.Hloss || 0) * 1000, 0)} W/K</td><td class="num">${num(zs.tau_h, 0)} h</td>
         <td class="num">${c && c.miss !== undefined ? (c.miss > 0 ? '+' : '') + num(c.miss, 2) + ' K' : '–'}</td><td class="num">${c ? (c.kw > 0 ? '+' : '') + num(c.kw * 1000, 0) + ' W' : '–'}</td></tr>`;
     });
     html += `</table></div><p class="hint">Error: how far whole days predicted from midnight, from nothing but weather and what the units did, stayed from the thermometers. Model an hour on: run over the last hour from where each room was, with what the units really did and the weather as it was, how much warmer (+) than measured the model ends it, lately. Correction: the heat the plans add for it, beyond the model (minus: the room loses more than the model knows), taken up within a couple of hours and fading within a day once the misses stop (Settings). What was planned or decided meanwhile (a comfort temperature changed, a run, a rule) plays no part.</p></div>`;
-    html += `<div class="card adv"><h3>Units</h3><div class="table-wrap"><table><tr><th>Unit</th><th>Heat per fan level</th></tr>`;
+    html += `<div class="card adv"><h3>Units</h3><div class="table-wrap"><table><tr><th>Unit</th><th>Heat per fan level</th><th class="num">Rated</th></tr>`;
     for (const u of L.units) {
       const p = m.params.units[u.id] || {};
-      html += `<tr><td>${esc(u.name)}</td><td>${p.heat ? p.heat.map((v, i) => `level ${i}: ${num(v, 2)} kW`).join(' · ') : num(p.kw, 2) + ' kW'}</td></tr>`;
+      html += `<tr><td>${esc(u.name)}</td><td>${p.heat ? p.heat.map((v, i) => `level ${i}: ${num(v, 2)} kW`).join(' · ') : num(p.kw, 2) + ' kW'}</td><td class="num">${u.rated_kw ? num(u.rated_kw, 1) + ' kW' : '–'}</td></tr>`;
     }
-    html += `</table></div><p class="hint">Heating output at 7 °C outside; it falls ${num((m.params.plant.cap_slope || 0) * 100, 1)} % per kelvin colder.</p></div>`;
+    html += `</table></div><p class="hint">Heating output at 7 °C outside, as the rated capacity on a datasheet (given in Settings, Rooms & units: the top level starts there and keeps near it); it falls ${num((m.params.plant.cap_slope || 0) * 100, 1)} % per kelvin colder.</p></div>`;
     const pc = rep.plant;
     if (pc) {
       const pl = m.params.plant;
@@ -1478,27 +1478,34 @@ pages.settings = async () => {
     windows: 'Open, they let heat out (the model knows how much), and the units in the room stay off.',
     facades: 'Where the room gets its sun from. Ticked, the model looks for direct sun only from those sides (north gets none), which it learns much sooner; none ticked, it looks everywhere. Retrain after changing it.',
     aliases: 'Other names for the room in calendar events, comma separated, e.g. "Wohnzimmer, Küche".',
+    size: 'Floor area (m²) and ceiling height (m; empty: 2.5). With them the model starts from heat stores of the room’s size (a big room with a high ceiling holds more heat, and takes more to warm) and keeps near that; without, from a typical room of its kind. The next training uses it; “Train from scratch” on the Model page starts over from it.',
+    rated: 'The unit’s rated heating capacity from its datasheet, in kW (nominal, at +7 °C outside). The model starts its top fan level there and keeps near it, the lower levels below it; without, 3 kW (4 kW in the living room). The next training uses it; “Train from scratch” on the Model page starts over from it.',
     proxy: 'The proxy climate entity: the optimizer answers it.',
     device: 'The device under the proxy: an AC’s own climate entity (its history tells the model what the unit did), or a heater’s switch or plug.',
     fans: 'For an AC: the device’s fan modes the proxy uses (its source_fan_modes), quietest first, comma separated; level 0 is the first. Empty: the list the proxy sends. For a heater: its plug’s energy (kWh) or power (W), what it draws.',
   };
-  let rooms = `<div class="table-wrap"><table class="set-table rooms">${head([['Room'], ['Thermometer', I.thermo], ['Window and door sensors', I.windows], ['Windows face', I.facades, true], ['Names in calendar events', I.aliases, true]])}<tbody>`;
+  let rooms = `<div class="table-wrap"><table class="set-table rooms">${head([['Room'], ['Thermometer', I.thermo], ['Window and door sensors', I.windows], ['Floor area × ceiling', I.size], ['Windows face', I.facades, true], ['Names in calendar events', I.aliases, true]])}<tbody>`;
   for (const z of L.zones) {
     M.zones[z.id] = M.zones[z.id] || {};
     const fac = z.facades || [];
     rooms += `<tr><th scope="row">${esc(z.name)}</th>
       ${cell('Thermometer', I.thermo, entitySelect(`mapping.zones.${z.id}.thermometer`, 'temp', M.zones[z.id].thermometer || ''))}
       ${cell('Window and door sensors', I.windows, z.windows ? entityMulti(`mapping.zones.${z.id}.windows`, 'opening', M.zones[z.id].windows) : '<span class="hint">none in the layout</span>')}
-      ${cell('Windows face', I.facades, z.solar === false ? '<span class="hint">no windows</span>' : `<div class="days" style="flex-wrap:nowrap">${['N', 'E', 'S', 'W'].map(f => `<label><input type="checkbox" data-facade="${z.id}" value="${f}" ${fac.includes(f) ? 'checked' : ''}>${f}</label>`).join('')}</div>`)}
-      ${cell('Names in calendar events', I.aliases, `<input data-alias="${z.id}" value="${esc((z.aliases || []).join(', '))}" placeholder="${esc({ office: 'Büro', bedroom: 'Schlafzimmer', living: 'Wohnzimmer, Küche', bath: 'Bad', hall: 'Flur' }[z.id] || 'more names')}">`)}</tr>`;
+      ${cell('Floor area × ceiling', I.size, `<div class="size-in"><input type="number" step="0.5" min="1" max="500" data-area="${z.id}" value="${z.area_m2 ?? ''}" placeholder="–" aria-label="floor area"> m² ×
+        <input type="number" step="0.05" min="1.5" max="10" data-height="${z.id}" value="${z.height_m ?? ''}" placeholder="2.5" aria-label="ceiling height"> m</div>`)}
+      ${cell('Windows face', I.facades, z.solar === false ? '<span class="hint">no windows</span>' : `<div class="days" style="flex-wrap:nowrap">${['N', 'E', 'S', 'W'].map(f => `<label><input type="checkbox" data-facade="${z.id}" value="${f}" ${fac.includes(f) ? 'checked' : ''}>${f}</label>`).join('')}</div>`, true)}
+      ${cell('Names in calendar events', I.aliases, `<input data-alias="${z.id}" value="${esc((z.aliases || []).join(', '))}" placeholder="${esc({ office: 'Büro', bedroom: 'Schlafzimmer', living: 'Wohnzimmer, Küche', bath: 'Bad', hall: 'Flur' }[z.id] || 'more names')}">`, true)}</tr>`;
   }
   rooms += `</tbody></table></div>`;
-  let units = `<div class="table-wrap"><table class="set-table units">${head([['Unit'], ['Proxy', I.proxy], ['Device under the proxy', I.device], ['Fan modes, quietest first / heater power', I.fans, true]])}<tbody>`;
+  let units = `<div class="table-wrap"><table class="set-table units">${head([['Unit'], ['Proxy', I.proxy], ['Device under the proxy', I.device], ['Rated heating (kW)', I.rated], ['Fan modes, quietest first / heater power', I.fans, true]])}<tbody>`;
   for (const u of L.units) {
     M.units[u.id] = M.units[u.id] || {};
     units += `<tr><th scope="row">${esc(u.name)}<div class="hint">${u.kind === 'ac' ? u.levels + ' fan levels' : 'heater'}</div></th>
       ${cell('Proxy', I.proxy, entitySelect(`mapping.units.${u.id}.proxy`, 'climate', M.units[u.id].proxy || ''))}
       ${cell('Device under the proxy', I.device, entitySelect(`mapping.units.${u.id}.source`, u.kind === 'ac' ? 'climate' : 'switch', M.units[u.id].source || ''))}
+      ${cell('Rated heating (kW)', I.rated, u.kind === 'ac'
+        ? `<input type="number" step="0.1" min="0.5" max="20" data-rated="${u.id}" value="${u.rated_kw ?? ''}" placeholder="datasheet">`
+        : '<span class="hint">its plug measures it</span>')}
       ${u.kind === 'ac'
         ? cell('Fan modes, quietest first', I.fans, `<input data-path="mapping.units.${u.id}.fan_modes" data-list="1" data-fan-for="${u.id}" value="${esc((M.units[u.id].fan_modes || []).join(', '))}"><div class="hint" data-fan-hint="${u.id}"></div>`, true)
         : cell('Energy (kWh) or power (W)', I.fans, entitySelect(`mapping.units.${u.id}.power`, 'power', M.units[u.id].power || ''), true)}</tr>`;
@@ -1662,6 +1669,16 @@ pages.settings = async () => {
       if (boxes.length) z.facades = boxes.filter(b => b.checked).map(b => b.value);
       const al = root.querySelector(`[data-alias="${z.id}"]`);
       if (al) z.aliases = al.value.split(',').map(x => x.trim()).filter(Boolean);
+      for (const [k, sel] of [['area_m2', 'data-area'], ['height_m', 'data-height']]) {
+        const inp = root.querySelector(`[${sel}="${z.id}"]`);
+        if (!inp) continue;
+        if (inp.value === '') delete z[k]; else z[k] = +inp.value;
+      }
+    }
+    for (const u of C.layout.units || []) {
+      const inp = root.querySelector(`[data-rated="${u.id}"]`);
+      if (!inp) continue;
+      if (inp.value === '') delete u.rated_kw; else u.rated_kw = +inp.value;
     }
     if ([...root.querySelectorAll('[data-tariff] [data-k="price"]')].some(i => i.value === '')) { msg.textContent = 'Not saved: a tariff time without a price'; return; }
     C.prices.fixed_periods = readTariffRows(root.querySelector('#tariff'));
