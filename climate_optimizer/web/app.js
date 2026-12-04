@@ -436,6 +436,18 @@ function fnSentence(f) {
   return s + '.';
 }
 
+// a comfort function in short, for its folded head
+function fnShort(f) {
+  const b = f.below || {}, a = f.above || {};
+  const ct = x => num((x || 0) * 100, 0);
+  let cold = `too cold: ${num(b.deadband ?? 0, 1)} K free`;
+  if (b.linear || b.quadratic) cold += `, then ${ct((b.linear || 0) + (b.quadratic || 0))} ct/h for the first K`;
+  if (b.limit) cold += `, never past ${num(b.limit, 1)} K`;
+  let warm = a.linear || a.quadratic ? `too warm: ${num(a.deadband ?? 0, 1)} K free` : 'too warm: free';
+  if (a.limit) warm += `, never past ${num(a.limit, 1)} K`;
+  return cold + ' · ' + warm;
+}
+
 // a select of the fan levels the units allow, for "no higher than" (empty: any)
 function levelSelect(unitIds) {
   const ac = S.config.layout.units.filter(u => unitIds.includes(u.id) && u.kind === 'ac');
@@ -842,6 +854,7 @@ pages.comfort = async (redraw) => {
     await loadBase();
     if (!S.entities) S.entities = await api('entities').catch(() => []);
     S.draft = JSON.parse(JSON.stringify({ functions: S.config.functions, defaults: S.config.defaults, comfort: S.config.comfort, rules: S.config.rules, calendar: S.config.calendar, airing: S.config.airing }));
+    S.openRules = new Set(); S.openFns = new Set();  // folded, to start with; kept open through the redraws an edit asks for
   }
   const D = S.draft, L = S.config.layout;
   const fnOpts = sel => D.functions.map(f => `<option value="${esc(f.id)}" ${f.id === sel ? 'selected' : ''}>${esc(f.name)}</option>`).join('');
@@ -850,7 +863,8 @@ pages.comfort = async (redraw) => {
     <p class="hint">What being off the comfort temperature is worth, in euros per hour. The optimizer weighs this against electricity: a cheap deviation is taken when it saves more than it costs. Inside the deadband nothing is paid; the limit is not crossed unless it can't be helped.</p>`;
   html += `<div class="card simple-only"><h3>Comfort functions</h3>${D.functions.map(f => `<div class="fn-line"><b>${esc(f.name)}</b> <span class="hint">${esc(fnSentence(f))}</span></div>`).join('')}
     <p class="hint" style="margin-bottom:0">Which one a room keeps to is set below, by rules and by the calendar. How strict each is can be changed in the advanced view.</p></div>`;
-  html += '<div class="adv"><div id="fn-list"></div><div class="row" style="margin-bottom:14px"><button id="fn-add">Add comfort function</button></div></div>';
+  html += `<div class="card adv"><div class="toolbar"><h3 style="margin:0">Comfort functions</h3><span class="spacer"></span><button id="fn-add">Add comfort function</button></div>
+    <p class="hint" style="margin-top:0">Open one to change what being too cold or too warm costs in it.</p><div id="fn-list"></div></div>`;
   // zones
   html += `<div class="card"><h3>Rooms</h3><div class="table-wrap"><table><tr><th>Room</th><th>Comfort function when no rule applies</th><th>Comfort temperature</th></tr>`;
   for (const z of L.zones) {
@@ -896,19 +910,27 @@ pages.comfort = async (redraw) => {
   // functions
   const list = $('#fn-list');
   D.functions.forEach((f, i) => {
-    const card = document.createElement('div');
-    card.className = 'card';
+    const card = document.createElement('details');
+    card.className = 'fold fn';
+    card.dataset.fnId = f.id;
+    card.open = S.openFns.has(f.id);
+    card.addEventListener('toggle', () => { if (card.open) S.openFns.add(f.id); else S.openFns.delete(f.id); });
     const side = (key, label) => {
       const s = f[key] || {};
       const inp = (prop, step, hint) => `<label>${hint}<input type="number" step="${step}" min="0" data-fn="${i}" data-side="${key}" data-prop="${prop}" value="${s[prop] ?? ''}" placeholder="${prop === 'limit' ? 'none' : '0'}"></label>`;
       return `<fieldset><legend>${label}</legend>${inp('deadband', 0.1, 'Deadband (K)')}${inp('linear', 0.01, 'Linear (€/K·h)')}${inp('quadratic', 0.01, 'Quadratic (€/K²·h)')}${inp('limit', 0.1, 'Limit (K)')}</fieldset>`;
     };
-    card.innerHTML = `<div class="fn-card"><div>
+    card.innerHTML = `<summary><span class="head"><b data-sum-name></b><span class="what" data-sum-what></span></span></summary><div class="fold-body"><div class="fn-card"><div>
         <div class="row" style="margin-bottom:8px"><input data-fn="${i}" data-prop="name" value="${esc(f.name)}" style="font-weight:600;flex:1">
         <span class="hint">id ${esc(f.id)}</span><button class="danger" data-del-fn="${i}" ${D.functions.length < 2 ? 'disabled' : ''}>Delete</button></div>
         <div class="sides">${side('below', 'Too cold')}${side('above', 'Too warm')}</div></div>
-      <div><div class="curve"></div><p class="hint" style="margin:4px 0 0">Cost per hour against the deviation from the comfort temperature (K): left too cold, right too warm. Past a limit every further kelvin costs 50 € an hour.</p></div></div>`;
+      <div><div class="curve"></div><p class="hint" style="margin:4px 0 0">Cost per hour against the deviation from the comfort temperature (K): left too cold, right too warm. Past a limit every further kelvin costs 50 € an hour.</p></div></div></div>`;
     list.appendChild(card);
+    const head = () => {
+      card.querySelector('[data-sum-name]').textContent = f.name || f.id;
+      card.querySelector('[data-sum-what]').textContent = fnShort(f);
+    };
+    head();
     const draw = () => {
       const lim = s => (s?.limit === null || s?.limit === undefined || s?.limit === '') ? null : +s.limit;
       const lb = lim(f.below), la = lim(f.above);
@@ -923,10 +945,11 @@ pages.comfort = async (redraw) => {
     draw();
     card.querySelectorAll('input[data-fn]').forEach(inp => inp.oninput = () => {
       const prop = inp.dataset.prop;
-      if (prop === 'name') { f.name = inp.value; return; }
+      if (prop === 'name') { f.name = inp.value; head(); return; }
       const v = inp.value === '' ? (prop === 'limit' ? null : 0) : +inp.value;
       f[inp.dataset.side] = { ...(f[inp.dataset.side] || {}), [prop]: v };
       draw();
+      head();
     });
   });
   root.querySelectorAll('[data-del-fn]').forEach(b => b.onclick = () => { D.functions.splice(+b.dataset.delFn, 1); pages.comfort(true); });
@@ -934,6 +957,8 @@ pages.comfort = async (redraw) => {
     let n = D.functions.length + 1, id = 'custom' + n;
     while (D.functions.some(f => f.id === id)) id = 'custom' + (++n);
     D.functions.push({ id, name: 'Custom ' + n, below: { deadband: 0.5, linear: 0.1, quadratic: 0.05, limit: null }, above: { deadband: 1, linear: 0.05, quadratic: 0, limit: null } });
+    S.openFns.add(id);
+    S.scrollTo = `.fold.fn[data-fn-id="${CSS.escape(id)}"]`;
     pages.comfort(true);
   };
   root.querySelectorAll('[data-default]').forEach(s => s.onchange = () => { if (s.value) D.defaults[s.dataset.default] = s.value; else delete D.defaults[s.dataset.default]; });
@@ -954,7 +979,10 @@ pages.comfort = async (redraw) => {
   D.rules.forEach((r, i) => rl.appendChild(ruleEditor(r, i, D, fnOpts)));
   if (!D.rules.length) rl.innerHTML = '<p class="hint">No rules: every room uses its default all the time.</p>';
   $('#rule-add').onclick = () => {
-    D.rules.push({ id: 'rule' + Date.now().toString(36), name: 'New rule', action: 'comfort', zones: [], units: [], function: D.functions[0].id, offset: 0, rrule: 'FREQ=DAILY', dtstart: localDate(), start: '22:00', end: '06:00', priority: 10, enabled: true });
+    const id = 'rule' + Date.now().toString(36);
+    D.rules.push({ id, name: 'New rule', action: 'comfort', zones: [], units: [], function: D.functions[0].id, offset: 0, rrule: 'FREQ=DAILY', dtstart: localDate(), start: '22:00', end: '06:00', priority: 10, enabled: true });
+    S.openRules.add(id);  // open, and in view, to be filled in
+    S.scrollTo = `.fold.rule[data-rule-id="${CSS.escape(id)}"]`;
     pages.comfort(true);
   };
   $('#cf-reset').onclick = () => { S.draft = null; pages.comfort(); };
@@ -968,6 +996,11 @@ pages.comfort = async (redraw) => {
     } catch (e) { msg.textContent = 'Not saved: ' + e.message; }
   };
   if (keepY !== null) window.scrollTo(0, keepY);
+  if (S.scrollTo) {  // a rule or function just added: its top just below the header that stays
+    const el = root.querySelector(S.scrollTo);
+    if (el) window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - ($('header')?.offsetHeight || 0) - 8);
+    S.scrollTo = null;
+  }
   drawPreview().finally(() => { root.style.minHeight = ''; });
   $('#cal-reload').onclick = async () => {
     const b = $('#cal-reload');
@@ -995,10 +1028,53 @@ function parseRrule(s) {
 }
 function buildRrule(o) { return Object.entries(o).filter(([, v]) => v !== '' && v !== undefined).map(([k, v]) => `${k}=${v}`).join(';'); }
 
+// the days of a rule in short: runs of three or more as a range (Mo–Fr), others listed (Sa, Su)
+function daysText(days) {
+  const idx = DAYS.map((d, i) => days.includes(d) ? i : -1).filter(i => i >= 0);
+  const name = i => DAYS[i][0] + DAYS[i][1].toLowerCase();
+  const out = [];
+  for (let k = 0; k < idx.length;) {
+    let j = k;
+    while (j + 1 < idx.length && idx[j + 1] === idx[j] + 1) j++;
+    out.push(j - k >= 2 ? `${name(idx[k])}–${name(idx[j])}` : idx.slice(k, j + 1).map(name).join(', '));
+    k = j + 1;
+  }
+  return out.join(', ');
+}
+
+// a rule in a line, for its folded head: what it does, where, when
+function ruleSummary(r, D) {
+  const L = S.config.layout;
+  const byUnit = r.action === 'lockout' || r.action === 'max_level';
+  const names = (ids, list, all) => ids?.length ? ids.map(id => list.find(x => x.id === id)?.name || id).join(', ') : all;
+  let level = '';
+  if (r.action === 'max_level') {
+    const u = (r.units?.length ? r.units : L.units.filter(x => x.kind === 'ac').map(x => x.id))[0];
+    const m = u ? fanModes(u)[r.level ?? 0] : null;
+    level = `fan level at most ${r.level ?? 0}${m ? ' (' + m + ')' : ''}`;
+  }
+  const what = {
+    comfort: D.functions.find(f => f.id === r.function)?.name || r.function, offset: `comfort temperature ${r.offset > 0 ? '+' : ''}${r.offset} K`,
+    lockout: 'units off', max_level: level, no_airing: 'no airing', no_venting: 'no windows open to cool',
+  }[r.action] || r.action;
+  const where = r.action === 'no_airing' || r.action === 'no_venting' ? '' : byUnit ? names(r.units, L.units, 'all units') : names(r.zones, L.zones, 'all rooms');
+  const rr = parseRrule(r.rrule);
+  const iv = +rr.INTERVAL || 1;
+  const days = (rr.BYDAY || '').split(',').filter(Boolean);
+  const freq = rr.FREQ || 'DAILY';
+  const every = iv > 1 ? `every ${iv} ${{ DAILY: 'days', WEEKLY: 'weeks', MONTHLY: 'months' }[freq] || ''}`
+    : days.length && freq !== 'MONTHLY' ? '' : { DAILY: 'daily', WEEKLY: 'weekly', MONTHLY: 'monthly' }[freq] || '';
+  const when = [every, daysText(days), `${r.start}–${r.end}`].filter(Boolean).join(' ');
+  return [what, where, when].filter(Boolean).join(' · ');
+}
+
 function ruleEditor(r, i, D, fnOpts) {
   const L = S.config.layout;
-  const box = document.createElement('div');
-  box.className = 'rule';
+  const box = document.createElement('details');
+  box.className = 'fold rule';
+  box.dataset.ruleId = r.id;
+  box.open = S.openRules.has(r.id);
+  box.addEventListener('toggle', () => { if (box.open) S.openRules.add(r.id); else S.openRules.delete(r.id); });
   const rr = parseRrule(r.rrule);
   const freq = rr.FREQ || 'DAILY';
   const byday = (rr.BYDAY || '').split(',').filter(Boolean);
@@ -1006,7 +1082,9 @@ function ruleEditor(r, i, D, fnOpts) {
   const targets = r.action === 'no_airing' || r.action === 'no_venting' ? '' : byUnit
     ? (r.action === 'max_level' ? L.units.filter(u => u.kind === 'ac') : L.units).map(u => `<label class="check"><input type="checkbox" data-unit="${u.id}" ${r.units.includes(u.id) ? 'checked' : ''}>${esc(u.name)}</label>`).join(' ')
     : L.zones.map(z => `<label class="check"><input type="checkbox" data-zone="${z.id}" ${r.zones.includes(z.id) ? 'checked' : ''}>${esc(z.name)}</label>`).join(' ');
-  box.innerHTML = `<div class="row" style="margin-bottom:8px"><label class="check"><input type="checkbox" data-k="enabled" ${r.enabled ? 'checked' : ''}></label>
+  box.innerHTML = `<summary><input type="checkbox" data-k="enabled" ${r.enabled ? 'checked' : ''} title="on" aria-label="rule on">
+      <span class="head"><b data-sum-name></b><span class="what" data-sum-what></span></span><span class="off">off</span></summary>
+    <div class="fold-body"><div class="row" style="margin-bottom:8px">
       <input data-k="name" value="${esc(r.name)}" style="font-weight:600;flex:1;min-width:160px">
       <select data-k="action"><option value="comfort" ${r.action === 'comfort' ? 'selected' : ''}>Comfort function</option><option value="offset" ${r.action === 'offset' ? 'selected' : ''}>Comfort temperature ±</option><option value="lockout" ${r.action === 'lockout' ? 'selected' : ''}>Keep units off</option><option value="max_level" ${r.action === 'max_level' ? 'selected' : ''}>Limit the fan level</option><option value="no_airing" ${r.action === 'no_airing' ? 'selected' : ''}>No airing suggested</option><option value="no_venting" ${r.action === 'no_venting' ? 'selected' : ''}>No windows open to cool</option></select>
       ${r.action === 'comfort' ? `<select data-k="function">${fnOpts(r.function)}</select>` : ''}
@@ -1024,7 +1102,14 @@ function ruleEditor(r, i, D, fnOpts) {
       <label class="field">Priority<input type="number" data-k="priority" value="${r.priority}"></label>
     </div>
     <div class="row" style="margin-top:8px"><span class="hint">On:</span><div class="days">${DAYS.map(d => `<label><input type="checkbox" data-day="${d}" ${byday.includes(d) ? 'checked' : ''}>${d[0] + d[1].toLowerCase()}</label>`).join('')}</div>
-      <span class="hint">(none: every day)</span><span class="spacer"></span><label class="field" style="flex-direction:row;align-items:center;gap:6px">RRULE<input data-k="rrule" value="${esc(r.rrule)}" style="width:280px"></label></div>`;
+      <span class="hint">(none: every day)</span><span class="spacer"></span><label class="field" style="flex-direction:row;align-items:center;gap:6px">RRULE<input data-k="rrule" value="${esc(r.rrule)}" style="width:280px;max-width:100%"></label></div></div>`;
+  const head = () => {
+    box.querySelector('[data-sum-name]').textContent = r.name || 'Rule';
+    box.querySelector('[data-sum-what]').textContent = ruleSummary(r, D);
+    box.classList.toggle('disabled', !r.enabled);
+    box.querySelector('.off').hidden = !!r.enabled;
+  };
+  head();
   const sync = () => {
     const o = parseRrule(r.rrule);
     o.FREQ = box.querySelector('[data-r=FREQ]').value;
@@ -1034,6 +1119,7 @@ function ruleEditor(r, i, D, fnOpts) {
     o.BYDAY = days.join(',');
     r.rrule = buildRrule({ FREQ: o.FREQ, INTERVAL: o.INTERVAL, BYDAY: o.BYDAY, ...Object.fromEntries(Object.entries(o).filter(([k]) => !['FREQ', 'INTERVAL', 'BYDAY'].includes(k))) });
     box.querySelector('[data-k=rrule]').value = r.rrule;
+    head();
   };
   box.querySelectorAll('[data-r], [data-day]').forEach(e => e.onchange = sync);
   box.querySelectorAll('[data-k]').forEach(e => e.onchange = () => {
@@ -1050,9 +1136,11 @@ function ruleEditor(r, i, D, fnOpts) {
       pages.comfort(true);
     }
     if (k === 'rrule') pages.comfort(true);
+    head();
   });
-  box.querySelectorAll('[data-zone]').forEach(c => c.onchange = () => { r.zones = [...box.querySelectorAll('[data-zone]')].filter(x => x.checked).map(x => x.dataset.zone); });
-  box.querySelectorAll('[data-unit]').forEach(c => c.onchange = () => { r.units = [...box.querySelectorAll('[data-unit]')].filter(x => x.checked).map(x => x.dataset.unit); });
+  box.querySelector('[data-k=name]').oninput = e => { r.name = e.target.value; head(); };
+  box.querySelectorAll('[data-zone]').forEach(c => c.onchange = () => { r.zones = [...box.querySelectorAll('[data-zone]')].filter(x => x.checked).map(x => x.dataset.zone); head(); });
+  box.querySelectorAll('[data-unit]').forEach(c => c.onchange = () => { r.units = [...box.querySelectorAll('[data-unit]')].filter(x => x.checked).map(x => x.dataset.unit); head(); });
   box.querySelector('[data-del]').onclick = () => { D.rules.splice(i, 1); pages.comfort(true); };
   return box;
 }
