@@ -9,6 +9,9 @@ dependencies = [
     "highspy>=1.12,<2",
     "python-dateutil>=2.9",
     "fastapi>=0.115",
+    # 1.46 takes get_logger()'s arguments by keyword only; FastAPI 0.165 passes them by position,
+    # and every request failed with a 500. Lift once a FastAPI release calls it the new way.
+    "opentelemetry-api<1.46",
     "uvicorn[standard]>=0.30",
     "aiohttp>=3.10",
     "pydantic>=2.8",
