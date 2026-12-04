@@ -15,6 +15,8 @@
   --good: #0ca30c; --warning: #fab219; --serious: #ec835a; --critical: #d03b3b;
   --good-ink: #006300;
   --future: rgba(42, 120, 214, 0.045);
+  --defrost: rgba(98, 80, 214, 0.17);  /* the outdoor unit defrosting, behind the charts */
+  --defrost-key: rgba(98, 80, 214, 0.5);  /* its swatch in a legend */
   --radius: 10px;
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
 }
@@ -29,6 +31,8 @@
     --s5: #d55181; --s6: #008300; --s7: #9085e9; --s8: #e66767;
     --good-ink: #0ca30c;
     --future: rgba(57, 135, 229, 0.07);
+    --defrost: rgba(144, 133, 233, 0.22);
+    --defrost-key: rgba(144, 133, 233, 0.6);
   }
 }
 :root[data-theme="dark"] {
@@ -41,6 +45,8 @@
   --s5: #d55181; --s6: #008300; --s7: #9085e9; --s8: #e66767;
   --good-ink: #0ca30c;
   --future: rgba(57, 135, 229, 0.07);
+  --defrost: rgba(144, 133, 233, 0.22);
+  --defrost-key: rgba(144, 133, 233, 0.6);
 }
 
 * { box-sizing: border-box; }
@@ -126,6 +132,7 @@ svg.chart .series { fill: none; stroke-linejoin: round; stroke-linecap: round; }
 svg.chart .now { stroke: var(--ink-2); stroke-width: 1; }
 svg.chart .cross { stroke: var(--ink-2); stroke-width: 1; opacity: 0.6; }
 svg.chart .future { fill: var(--future); }
+svg.chart .mark.defrost { fill: var(--defrost); }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 2px 0 0 62px; font-size: 12px; color: var(--ink-2); }
 .legend i { display: inline-block; width: 12px; height: 3px; border-radius: 2px; margin-right: 5px; vertical-align: middle; }
 .chart-tip {

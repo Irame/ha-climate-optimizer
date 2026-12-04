@@ -390,6 +390,14 @@ function awayDialog(cur) {
   };
 }
 
+// the defrosts found in the recorded time, shaded behind every chart, and named in the first one's legend
+function markDefrosts(g, panel, hist) {
+  const ev = (hist?.defrosts || []).filter(([a, b]) => b > g.x0 && a < g.now);
+  if (!ev.length) return;
+  g.mark(ev.map(([t0, t1, kind]) => ({ t0, t1, cls: 'defrost', label: kind === 'stop' ? 'defrosting after the units stopped' : 'outdoor unit defrosting' })));
+  panel.legendItem('Defrosting', css('--defrost-key'));
+}
+
 // the outdoor unit's defrosts, as found in its phase's draw: to be checked before the plans count on them
 function drawDefrost(d) {
   const box = $('#defrost');
@@ -519,6 +527,7 @@ function drawTimeline(box, P, info, hist) {
   const zones = S.config.layout.zones.filter(z => S.zoneSel === 'all' || z.id === S.zoneSel);
   // temperatures
   const tp = g.add({ title: 'Room temperature (°C): measured, then planned', unit: '°C', height: 220 });
+  markDefrosts(g, tp, hist);
   if (S.zoneSel !== 'all') {
     const b = comfortBand(P, info, S.zoneSel);
     if (b) tp.band({ ...b, color: zoneColor(S.zoneSel), opacity: 0.14 });
@@ -665,6 +674,7 @@ pages.history = async (redraw) => {
   const g = new ChartGroup($('#hist-chart'), { x0: h.start, x1: h.end, now: h.end, tz: S.tz });
   const zones = S.config.layout.zones.filter(z => S.zoneSel === 'all' || z.id === S.zoneSel);
   const tp = g.add({ title: 'Room temperature (°C): measured, and what the plans predicted an hour earlier', unit: '°C', height: 220 });
+  markDefrosts(g, tp, h);
   for (const z of zones) {
     tp.line({ name: z.name, color: zoneColor(z.id), t: h.t, y: h.temp[z.id] });
     const pr = h.predicted_1h?.[z.id];

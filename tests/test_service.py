@@ -1,6 +1,7 @@
 """The service end to end against the simulated apartment."""
 
 import json
+import time
 from datetime import datetime
 
 import numpy as np
@@ -89,6 +90,26 @@ def test_schedule_preview_and_history(client):
     assert client.get("/api/history?hours=24").content == client.get("/api/history?hours=24").content  # kept a minute
     r = client.get("/static/app.js")
     assert r.headers.get("content-encoding") == "gzip" and "pages" in r.text  # compressed, for a phone over a VPN
+
+
+def test_history_marks_defrosts(client, monkeypatch):
+    """The defrosts found in the time shown come with the history, for the charts to shade; one that
+    ended before it does not, and the history does without them when finding them fails."""
+    import climate_optimizer.app as appmod
+
+    now = int(time.time() * 1000)
+    ev = [{"start": now - 20 * 3_600_000, "end": now - 20 * 3_600_000 + 8 * 60_000, "kind": "run"},
+          {"start": now - 3 * 3_600_000, "end": now - 3 * 3_600_000 + 8 * 60_000, "kind": "run"},
+          {"start": now - 3_600_000, "end": now - 3_600_000 + 4 * 60_000, "kind": "stop"}]
+    monkeypatch.setattr(appmod, "find_defrosts", lambda s, a, b: (ev, None))
+    h = client.get("/api/history?hours=7").json()
+    assert h["defrosts"] == [[e["start"], e["end"], e["kind"]] for e in ev[1:]]
+
+    def fails(s, a, b):
+        raise RuntimeError("no minutes")
+    monkeypatch.setattr(appmod, "find_defrosts", fails)
+    h = client.get("/api/history?hours=8").json()
+    assert h["defrosts"] == [] and len(h["t"]) > 50
 
 
 def test_history_shows_how_long_plans_took(client):

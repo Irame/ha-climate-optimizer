@@ -50,6 +50,7 @@ export class ChartGroup {
     this.container = container;
     this.x0 = x0; this.x1 = x1; this.now = now; this.tz = tz;
     this.panels = [];
+    this.marks = [];
     container.classList.add('chart-group');
     this.tip = document.createElement('div');
     this.tip.className = 'chart-tip';
@@ -60,6 +61,10 @@ export class ChartGroup {
   }
   x(t) { return this.left + (t - this.x0) / (this.x1 - this.x0) * (this.width - this.left - this.right); }
   t(x) { return this.x0 + (x - this.left) / (this.width - this.left - this.right) * (this.x1 - this.x0); }
+
+  // stretches of time to highlight behind every panel (like the future): [{t0, t1, label, cls}]
+  mark(spans) { this.marks.push(...spans); return this; }
+  markAt(t) { return this.marks.find(m => m.t0 <= t && t < m.t1); }
 
   add(opts) {
     const p = new Panel(this, opts);
@@ -75,7 +80,8 @@ export class ChartGroup {
     }
     this.panels.forEach(p => p.cross(t));
     const rows = this.panels.flatMap(p => p.valuesAt(t));
-    const head = `${fmtDay(t, this.tz)} ${fmtTime(t, this.tz)}${t > this.now ? ' · plan' : ''}`;
+    const mk = this.markAt(t);
+    const head = `${fmtDay(t, this.tz)} ${fmtTime(t, this.tz)}${t > this.now ? ' · plan' : ''}${mk?.label ? ' · ' + escH(mk.label) : ''}`;
     this.tip.innerHTML = `<div class="tip-head">${head}</div>` + rows.map(r =>
       `<div class="tip-row"><span class="sw" style="background:${r.color || 'transparent'}"></span><span>${escH(r.name)}</span><b>${escH(r.text)}</b></div>`).join('');
     this.tip.hidden = false;
@@ -149,6 +155,12 @@ class Panel {
     // future shading and now
     if (g.now > g.x0 && g.now < g.x1) {
       el('rect', { x: g.x(g.now), y: top, width: W - g.right - g.x(g.now), height: plotB - top, class: 'future' }, svg);
+    }
+    for (const m of g.marks) {
+      if (m.t1 <= g.x0 || m.t0 >= g.x1) continue;
+      const a = Math.max(g.left, g.x(m.t0)), b = Math.min(W - g.right, g.x(m.t1));
+      const w = Math.max(2, b - a);  // a few minutes on a week stay visible
+      el('rect', { x: Math.min(a, W - g.right - w), y: top, width: w, height: plotB - top, class: 'mark ' + (m.cls || '') }, svg);
     }
     if (this.rows) this._drawRows(svg, top);
     for (const b of this.bands) this._drawBand(svg, b);

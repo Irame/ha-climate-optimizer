@@ -701,6 +701,13 @@ def history_data(s, hours: float) -> bytes:
             pred.setdefault(z, []).append([times[k], a[k]])
     out["predicted_1h"] = pred
     out["plan_took"] = took
+    # defrosts, to mark in the charts: [start, end, "run" | "stop"]; found from half an hour before (a run's draw before it)
+    try:
+        ev, _ = find_defrosts(s, start - 30 * MIN, now)
+        out["defrosts"] = [[e["start"], e["end"], e["kind"]] for e in ev or [] if e["end"] > start]
+    except Exception:  # the charts do without them
+        log.exception("defrosts for the history")
+        out["defrosts"] = []
     return _json(out).body
 
 
@@ -749,18 +756,28 @@ def defrost_minutes(store, mapping: dict, meta: dict, layout, start: int, end: i
     return t, kw, run, tout
 
 
-def defrost_data(s, days: int) -> dict:
-    """Defrosts found over the last days (model/defrost.py), and how often by outside temperature."""
-    from .model.defrost import detect, detect_after_stop, summary
+def find_defrosts(s, start: int, end: int):
+    """Defrosts from start to end, in runs and right after a stop (model/defrost.py), with the minutes
+    they were found in (t, run, tout); None for the events where no phase was recorded."""
+    from .model.defrost import detect, detect_after_stop
     p = s.planner
     layout, _ = p.model()
-    end = time.time() * 1000
-    t, kw, run, tout = defrost_minutes(s.store, p.mapping(), s.collector.meta, layout, int(end - days * 864e5), int(end))
+    t, kw, run, tout = defrost_minutes(s.store, p.mapping(), s.collector.meta, layout, int(start), int(end))
     if not np.isfinite(kw).any():
-        return {"days": days, "events": [], "bands": [], "error": "no phase recorded: set the outdoor unit's phase in Settings"}
+        return None, (t, run, tout)
     st = s.cfgs.config.settings_obj()
     ev = detect(t, kw, run, tout, drop=st.defrost_drop, max_len=int(st.defrost_max_min), min_pre_kw=st.defrost_min_kw)
     ev = sorted(ev + detect_after_stop(t, kw, run, tout, events=ev, min_pre_kw=st.defrost_min_kw), key=lambda e: e["start"])
+    return ev, (t, run, tout)
+
+
+def defrost_data(s, days: int) -> dict:
+    """Defrosts found over the last days, and how often by outside temperature."""
+    from .model.defrost import summary
+    end = time.time() * 1000
+    ev, (t, run, tout) = find_defrosts(s, int(end - days * 864e5), int(end))
+    if ev is None:
+        return {"days": days, "events": [], "bands": [], "error": "no phase recorded: set the outdoor unit's phase in Settings"}
     return {"days": days, "events": ev[-60:], "count": len(ev), "after_stop": sum(e["kind"] == "stop" for e in ev),
             "running_h": round(float(run.sum()) / 60, 1), "bands": summary(ev, run, tout)}
 
