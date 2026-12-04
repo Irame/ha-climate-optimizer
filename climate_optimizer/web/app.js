@@ -817,18 +817,23 @@ function drawEnergyDays(days) {
   const bar = (v, color, dash) => v === null || v === undefined ? '' : `<span class="ebar" style="width:${Math.max(1, 100 * v / max).toFixed(1)}%;background:${dash ? 'transparent' : color};border-color:${color}"></span>`;
   const c = slot(7);
   let html = `<div class="legend" style="margin:0 0 8px"><span><i style="border:1.5px solid ${c};background:transparent;height:10px;width:10px;box-sizing:border-box"></i>expected by the day's first plan</span><span><i style="background:${c};height:10px;width:10px"></i>measured</span></div>
-    <div class="table-wrap"><table class="energy-days"><tr><th>Day</th><th style="width:38%"></th><th class="num">Expected</th><th class="num">Measured</th><th class="num">Difference</th><th class="num">Whole day</th><th class="num">Cost</th></tr>`;
+    <div class="table-wrap"><table class="energy-days"><tr class="head"><th>Day</th><th style="width:38%"></th><th class="num">Expected</th><th class="num">Measured</th><th class="num">Difference</th><th class="num">Whole day</th><th class="num">Cost</th></tr>`;
   for (const d of rows) {
     const diff = d.planned_kwh && d.measured_kwh !== null ? (d.measured_kwh - d.planned_kwh) / d.planned_kwh * 100 : null;
     const hrs = d.compared_hours;
     const part = d.measured_hours < d.hours.length ? ` (${d.measured_hours} h)` : '';
-    html += `<tr><td>${fmtDay(d.start + 12 * H, S.tz)}</td>
-      <td><div class="ebars">${bar(d.planned_kwh, c, true)}${bar(d.measured_kwh ?? d.measured_day_kwh, c, false)}</div></td>
-      <td class="num" title="${d.forecast_made ? `plan of ${fmtTime(d.forecast_made, S.tz)}, ${hrs} h compared, ${num(d.planned_day_kwh, 1)} kWh for the whole day` : ''}">${d.planned_kwh !== null ? num(d.planned_kwh, 1) + ' kWh' : '–'}${d.planned_kwh !== null && hrs < d.hours.length ? `<div class="hint">${hrs} h</div>` : ''}</td>
+    const pct = diff !== null ? (diff > 0 ? '+' : '') + num(diff, 0) + ' %' : '';
+    const some = hrs < d.hours.length;
+    // a phone shows the plan against the measured as a line under the bars instead of three columns
+    const sum = d.planned_kwh === null ? '' : `expected ${num(d.planned_kwh, 1)}${d.measured_kwh !== null ? `, measured ${num(d.measured_kwh, 1)}` : ''} kWh${some ? ` over ${hrs} h` : ''}${pct ? ` <b>${pct}</b>` : ''}`;
+    html += `<tr><td class="e-day">${fmtDay(d.start + 12 * H, S.tz)}</td>
+      <td class="e-bars"><div class="ebars">${bar(d.planned_kwh, c, true)}${bar(d.measured_kwh ?? d.measured_day_kwh, c, false)}</div></td>
+      <td class="num" title="${d.forecast_made ? `plan of ${fmtTime(d.forecast_made, S.tz)}, ${hrs} h compared, ${num(d.planned_day_kwh, 1)} kWh for the whole day` : ''}">${d.planned_kwh !== null ? num(d.planned_kwh, 1) + ' kWh' : '–'}${d.planned_kwh !== null && some ? `<div class="hint">${hrs} h</div>` : ''}</td>
       <td class="num">${d.measured_kwh !== null ? num(d.measured_kwh, 1) + ' kWh' : '–'}</td>
-      <td class="num">${diff !== null ? (diff > 0 ? '+' : '') + num(diff, 0) + ' %' : ''}</td>
-      <td class="num">${d.measured_day_kwh !== null ? num(d.measured_day_kwh, 1) + ' kWh' + part : '–'}</td>
-      <td class="num">${d.measured_eur !== null ? (d.planned_eur !== null ? num(d.planned_eur, 2) + ' → ' : '') + num(d.measured_eur, 2) + ' €' : '–'}</td></tr>`;
+      <td class="num">${pct}</td>
+      <td class="num e-whole">${d.measured_day_kwh !== null ? num(d.measured_day_kwh, 1) + ' kWh' + part : '–'}</td>
+      <td class="num e-cost">${d.measured_eur !== null ? (d.planned_eur !== null ? num(d.planned_eur, 2) + ' → ' : '') + num(d.measured_eur, 2) + ' €' : '–'}</td>
+      <td class="e-sum">${sum}</td></tr>`;
   }
   const other = rows.reduce((a, d) => a + (d.other_kwh || 0), 0) / Math.max(1, rows.length);
   html += `</table></div><p class="hint">Expected: what the day's first plan reckoned the units would draw, for the hours it reached and that were measured. Measured: the outdoor unit's phase less what it draws with every unit off (other loads there, about ${num(other, 1)} kWh a day), plus the heaters' plugs. Kept from now on; days before the update show measured only.</p>`;
