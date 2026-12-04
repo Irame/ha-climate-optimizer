@@ -398,19 +398,20 @@ function drawDefrost(d) {
   const bands = (d.bands || []).filter(b => b.running_h >= 1 || b.count);
   const often = bands.filter(b => b.count && b.per_running_h).sort((a, b) => b.per_running_h - a.per_running_h).slice(0, 2);
   let html = `<p class="simple-only" style="margin-top:0">${d.count
-    ? `In the last ${d.days} days the outdoor unit defrosted about ${d.count} times, ` + often.map(b => `at ${num(b.from, 0)} to ${num(b.to, 0)} °C outside about every ${num(1 / b.per_running_h, 1)} hours of running`).join(', ') + '.'
+    ? `In the last ${d.days} days the outdoor unit defrosted about ${d.count} times${d.after_stop ? ` (${d.after_stop} of them right after the units stopped)` : ''}, ` + often.map(b => `at ${num(b.from, 0)} to ${num(b.to, 0)} °C outside about every ${num(1 / b.per_running_h, 1)} hours of running`).join(', ') + '.'
     : `No defrosting found in the last ${d.days} days.`}</p>`;
-  html += `<p class="hint adv" style="margin-top:0">In the last ${d.days} days, ${d.count} times with an AC unit heating (${num(d.running_h, 0)} h in all) the outdoor unit's phase dropped to a fraction for a few minutes and came back: most likely defrosting. Not planned with yet; check the times against when you heard the unit go quiet and hiss, or saw steam over it.</p>`;
+  const inRun = d.count - (d.after_stop || 0);
+  html += `<p class="hint adv" style="margin-top:0">In the last ${d.days} days, ${inRun} times with an AC unit heating (${num(d.running_h, 0)} h in all) the outdoor unit's phase dropped to a fraction for a few minutes and came back; ${d.after_stop || 0} times, right after the units stopped, it rose again to a few hundred watts for two or three minutes before resting. Both most likely defrosting. Not planned with yet; check the times against when you heard the unit go quiet and hiss, or saw steam over it.</p>`;
   if (bands.length) {
-    html += `<div class="table-wrap adv"><table><tr><th>Outside (weather)</th><th class="num">Running</th><th class="num">Found</th><th class="num">Per running hour</th><th class="num">Lasting</th><th class="num">After a run of</th></tr>`;
-    for (const b of bands) html += `<tr><td>${num(b.from, 0)} to ${num(b.to, 0)} °C</td><td class="num">${num(b.running_h, 0)} h</td><td class="num">${b.count}</td>
+    html += `<div class="table-wrap adv"><table><tr><th>Outside (weather)</th><th class="num">Running</th><th class="num">Found</th><th class="num">After a stop</th><th class="num">Per running hour</th><th class="num">Lasting</th><th class="num">After a run of</th></tr>`;
+    for (const b of bands) html += `<tr><td>${num(b.from, 0)} to ${num(b.to, 0)} °C</td><td class="num">${num(b.running_h, 0)} h</td><td class="num">${b.count}</td><td class="num">${b.after_stop || '–'}</td>
       <td class="num">${b.per_running_h === null ? '–' : num(b.per_running_h, 2)}</td><td class="num">${b.minutes === null ? '–' : num(b.minutes, 0) + ' min'}</td><td class="num">${b.ran_min === null ? '–' : num(b.ran_min, 0) + ' min'}</td></tr>`;
     html += '</table></div>';
   }
   const ev = (d.events || []).slice(-12).reverse();
   if (ev.length) {
-    html += `<details class="set-more adv"><summary>The last ${ev.length}</summary><div class="table-wrap"><table><tr><th>When</th><th class="num">Minutes</th><th class="num">Phase before → low</th><th class="num">Outside</th><th class="num">Ran before</th></tr>`;
-    for (const e of ev) html += `<tr><td>${fmtDay(e.start, S.tz)} ${fmtTime(e.start, S.tz)}</td><td class="num">${e.minutes}</td><td class="num">${num(e.before_kw, 1)} → ${num(e.low_kw, 1)} kW</td><td class="num">${e.tout === null ? '–' : num(e.tout, 1) + ' °C'}</td><td class="num">${e.ran_min} min</td></tr>`;
+    html += `<details class="set-more adv"><summary>The last ${ev.length}</summary><div class="table-wrap"><table><tr><th>When</th><th>Found</th><th class="num">Minutes</th><th class="num">Phase before → low</th><th class="num">Outside</th><th class="num">Ran before</th></tr>`;
+    for (const e of ev) html += `<tr><td>${fmtDay(e.start, S.tz)} ${fmtTime(e.start, S.tz)}</td><td>${e.kind === 'stop' ? 'after a stop' : 'in a run'}</td><td class="num">${e.minutes}</td><td class="num">${num(e.before_kw, 1)} → ${num(e.low_kw, 1)}${e.kind === 'stop' ? ` ↗ ${num(e.peak_kw, 1)}` : ''} kW</td><td class="num">${e.tout === null ? '–' : num(e.tout, 1) + ' °C'}</td><td class="num">${e.ran_min} min</td></tr>`;
     html += '</table></div></details>';
   }
   box.innerHTML = html;

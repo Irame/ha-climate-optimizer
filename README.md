@@ -203,6 +203,8 @@ rest_command:
 
 **Heating or cooling.** All AC units share one outdoor unit, so they run in the same mode. When rooms would drift too warm and it gets warm enough outside, cooling is planned too and the cheaper plan wins.
 
+**Defrosting.** In the cold the outdoor unit melts the frost off its coil every so often, and the rooms get no heat meanwhile. The Model page lists what the phase shows of it over the last two weeks, by outside temperature: a run's draw falling to a fraction for a few minutes and coming back, and, right after the units stop, the draw rising again to a few hundred watts for two or three minutes before it rests (a unit that runs on draws more; another load does not fall back). Found only, not planned with yet.
+
 ## Running it
 
 ```sh

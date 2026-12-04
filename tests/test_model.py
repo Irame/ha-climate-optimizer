@@ -444,3 +444,44 @@ def test_defrosts_are_found_in_the_phase():
     assert ev[0]["ran_min"] == 50 and ev[1]["ran_min"] == 120 - 58 and ev[0]["tout"] == -1.5
     b, = summary(ev, run, tout)
     assert b["count"] == 2 and b["from"] == -2.0 and b["running_h"] == pytest.approx(260 / 60, abs=0.1)
+
+
+def test_defrosts_right_after_a_stop():
+    """As seen on 2.12. at 9:11: the phase falls with the compressor, rises to 0.7 kW, falls to rest.
+    Not: a plain stop, a stop that tails off, a unit that runs on after its proxy said off, another
+    load that stays on the phase."""
+    from climate_optimizer.model.defrost import detect, detect_after_stop, summary
+
+    after = {
+        "defrost": [0.137, 0.278, 0.701, 0.361, 0.069, 0.044, 0.019],
+        "plain": [0.066, 0.039, 0.028, 0.017],
+        "tails off": [0.6, 0.35, 0.22, 0.05, 0.02],
+        "runs on": [1.417, 1.87, 1.8, 0.238, 0.083, 0.026],
+        "other load": [2.74, 2.86, 3.12, 2.72, 2.72, 2.72],
+        "small defrost": [0.139, 0.275, 0.297, 0.026, 0.019],
+    }
+    t, kw, run, starts = [], [], [], {}
+    for name, tail in after.items():
+        k0 = len(kw)
+        kw += [1.76] * 40 + [0.69] + tail
+        run += [True] * 41 + [False] * len(tail)
+        rest = tail[-1] if name != "other load" else 2.72
+        kw += [rest] * (25 - len(tail))
+        run += [False] * (25 - len(tail))
+        starts[k0 + 41] = name
+    kw = np.array(kw)
+    run = np.array(run)
+    t = np.arange(len(kw)) * 60_000.0
+    run[41 + 3] = True  # the proxy said heating a minute, nothing drawn: still a stop before it
+    kw[20] = 0.5  # a defrost in the first run, eight minutes
+    kw[21:28] = 0.5
+    tout = np.full(len(t), 3.0)
+    ev = detect(t, kw, run, tout)
+    assert [e["start"] // 60_000 for e in ev] == [20]
+    st = detect_after_stop(t, kw, run, tout, events=ev)
+    assert [starts[e["start"] // 60_000] for e in st] == ["defrost", "small defrost"]
+    assert st[0]["kind"] == "stop" and st[0]["peak_kw"] == 0.701 and st[0]["low_kw"] == 0.137
+    assert st[0]["ran_min"] == 41 - 28 and st[1]["ran_min"] == 41  # since the defrost in the run ended
+    assert st[0]["minutes"] == 4  # back at rest four minutes after the stop
+    b, = summary(ev + st, run, tout)
+    assert b["count"] == 3 and b["after_stop"] == 2 and b["minutes"] == 8  # how long: the one in the run

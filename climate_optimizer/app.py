@@ -742,7 +742,7 @@ def defrost_minutes(store, mapping: dict, meta: dict, layout, start: int, end: i
 
 def defrost_data(s, days: int) -> dict:
     """Defrosts found over the last days (model/defrost.py), and how often by outside temperature."""
-    from .model.defrost import detect, summary
+    from .model.defrost import detect, detect_after_stop, summary
     p = s.planner
     layout, _ = p.model()
     end = time.time() * 1000
@@ -751,8 +751,9 @@ def defrost_data(s, days: int) -> dict:
         return {"days": days, "events": [], "bands": [], "error": "no phase recorded: set the outdoor unit's phase in Settings"}
     st = s.cfgs.config.settings_obj()
     ev = detect(t, kw, run, tout, drop=st.defrost_drop, max_len=int(st.defrost_max_min), min_pre_kw=st.defrost_min_kw)
-    return {"days": days, "events": ev[-60:], "count": len(ev), "running_h": round(float(run.sum()) / 60, 1),
-            "bands": summary(ev, run, tout)}
+    ev = sorted(ev + detect_after_stop(t, kw, run, tout, events=ev, min_pre_kw=st.defrost_min_kw), key=lambda e: e["start"])
+    return {"days": days, "events": ev[-60:], "count": len(ev), "after_stop": sum(e["kind"] == "stop" for e in ev),
+            "running_h": round(float(run.sum()) / 60, 1), "bands": summary(ev, run, tout)}
 
 
 def compare_tariffs(s, days: int) -> dict:
