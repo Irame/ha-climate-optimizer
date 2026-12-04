@@ -59,6 +59,38 @@ def regrid_units(params: Params, offsets: dict[str, list[float]]) -> Params:
     return params
 
 
+RUNNING = ("heating", "cooling", "preheating", "defrosting")  # a proxy says so while the outdoor unit runs for it
+
+
+def ac_running(store, mapping: dict, layout: Layout, t: np.ndarray, actions: tuple[str, ...] = RUNNING) -> np.ndarray:
+    """At each time t (ms): whether some AC unit's proxy reported one of actions (its hvac_action)."""
+    run = np.zeros(len(t), bool)
+    if not len(t):
+        return run
+    for u in layout.units:
+        prox = ((mapping.get("units") or {}).get(u.id) or {}).get("proxy")
+        if u.kind != "ac" or not prox:
+            continue
+        rows = store.rows(prox, int(t[0]), int(t[-1]) + 1)
+        if not rows:
+            continue
+        rt = np.array([float(r[0]) for r in rows])
+        act = np.array([len(r) > 4 and r[4] in actions for r in rows])
+        i = np.searchsorted(rt, t, side="right") - 1
+        run |= (i >= 0) & act[np.clip(i, 0, None)]
+    return run
+
+
+def outdoor_run_min(store, mapping: dict, layout: Layout, now_ms: float, look_min: float) -> float:
+    """How long the outdoor unit has run by now, by the minute: since the AC units' proxies last
+    reported none of them running (one taking over from another is no stop); look_min at most."""
+    t = now_ms - np.arange(int(math.ceil(look_min)), -1, -1) * MIN
+    off = np.flatnonzero(~ac_running(store, mapping, layout, t))
+    if not len(off):
+        return float(look_min)
+    return 0.0 if off[-1] == len(t) - 1 else (now_ms - t[off[-1] + 1]) / MIN
+
+
 def matching_params(params: Params | None, layout: Layout, offsets: dict[str, list[float]] | None = None) -> Params:
     """The trained parameters if they describe this layout, else the defaults
     with whatever trained values still fit; heat per level along the setpoint
@@ -731,7 +763,13 @@ class Planner:
             venting = self.venting_spec(now_ms, t, comfort, x0, layout, res, open_zone, st)
             if venting.open_now.any():
                 win[:] = 0.0  # open everywhere: the venting's own, and the plan says until when
-        pr = mpc.Problem(sysm, t, dist, win, price, x0, comfort, functions, units, st, airing, venting)
+        out_since = None  # how long the outdoor unit has run, by the history: the units' own times miss one taking over from another
+        if any(u.on for u in units if u.kind == "ac"):
+            try:
+                out_since = outdoor_run_min(self.store, self.mapping(), layout, now_ms, st.min_run_min + 5)
+            except Exception:
+                log.exception("how long the outdoor unit has run")
+        pr = mpc.Problem(sysm, t, dist, win, price, x0, comfort, functions, units, st, airing, venting, outdoor_since_min=out_since)
         info["overrides"] = self.overrides.list()
         info["ghi"] = (ghi * 1000).round(0).tolist()  # W/m²
         info["cloud"] = (cloud * 100).round(0).tolist()  # %

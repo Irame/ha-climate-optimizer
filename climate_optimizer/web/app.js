@@ -1464,10 +1464,15 @@ const PLAN_GROUPS = () => [
     ['time_limit_s', 'Solver time limit (s)', 1, 'The most each solve may take; the best plan found by then is used, and the overview says "time limit". A plan solves several times (heating, maybe cooling, a check per unit whether to start now), so it can take a few times this long.'],
     ['stall_s', 'Stop a solve once its plan has not improved for (s)', 1, 'The solver mostly finds its plan within seconds, then spends the rest proving that none is better, which within the 1 % asked it often cannot before the time limit. Stopped once its plan has not improved for this long, it takes that plan ("stopped early"): plans come sooner, perhaps a little short of the best. The solver looks whether to stop only now and then, so a solve can run past this. 0: only the time limit. 10 by default.'],
   ]],
-  ['Compressor (AC units)', [
-    ['min_run_min', 'Minimum run (min)', 1, 'Once started, the outdoor unit runs at least this long. Short runs waste the minutes it takes to warm up.'],
-    ['min_off_min', 'Minimum pause (min)', 1, 'Once stopped, it stays off at least this long.'],
-    ['start_cost', 'Wear per start (€)', 0.01, 'What a start of the compressor costs beyond its electricity (that, the spike when it comes on, is learned with the model): so the plan does not switch for a few cents.'],
+  ['Outdoor unit (compressor)', [
+    ['min_run_min', 'Minimum run (min)', 1, 'Once started, the outdoor unit runs at least this long: some indoor unit stays on, and they may take turns meanwhile. Short runs waste the minutes it takes to warm up. 15 by default.'],
+    ['min_off_min', 'Minimum pause (min)', 1, 'Once stopped (no indoor unit running), it stays off at least this long: no indoor unit starts meanwhile. 10 by default.'],
+    ['start_cost', 'Wear per start (€)', 0.01, 'What a start of the outdoor unit costs beyond its electricity (that, the spike when it comes on, is learned with the model): so the plan does not start the compressor for a few cents.'],
+  ]],
+  ['Indoor units (AC)', [
+    ['indoor_min_run_min', 'Minimum run (min)', 1, 'Once on, an indoor unit runs at least this long, while the outdoor unit keeps its own minimum run. The plan switches at the five-minute marks, so less than 5 makes no difference. 5 by default.'],
+    ['indoor_min_off_min', 'Minimum pause (min)', 1, 'Once off, an indoor unit stays off at least this long (and longer while the outdoor unit pauses). 5 by default.'],
+    ['indoor_start_cost', 'Cost per start (€)', 0.005, 'A little cost to each start of an indoor unit, so the plan does not switch a room on and off for a fraction of a cent. The first minute of little heat after a start is in the model already. 0.01 by default.'],
   ]],
   ['Heaters', [
     ['heater_min_run_min', 'Minimum run (min)', 1, 'A heater has no compressor to spare: no cost to a start, and its own short minimum run.'],

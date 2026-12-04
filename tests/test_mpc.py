@@ -93,7 +93,8 @@ def test_preheats_before_the_expensive_evening():
 
 
 def test_lockout_and_min_run():
-    pr = problem(lambda h: 0.3, Ta=(19.0, 17.0, 19.0, 21.0, 19.0))
+    # the indoor units' minimum run as the outdoor unit's: the office itself has to keep running
+    pr = problem(lambda h: 0.3, Ta=(19.0, 17.0, 19.0, 21.0, 19.0), settings=mpc.Settings(indoor_min_run_min=15.0))
     N = pr.N
     allowed = np.ones(N, bool)
     allowed[:24] = False  # bedroom must not run for two hours
@@ -239,8 +240,55 @@ def test_heaters_have_their_own_short_cycle_times():
     plan = mpc.solve(base)
     assert plan.share["bath"][0] > 0.99  # cold, and a heater need not wait
     assert all(plan.share[u.id][0] < 0.01 for u in L.ac_units)  # the compressor waits its 10 minutes
-    assert plan.cost["starts"] == pytest.approx(sum(base.settings.start_cost * float(plan.share[u.id][k] > 0.5 and (k == 0 or plan.share[u.id][k - 1] < 0.5))
-                                                    for u in L.ac_units for k in range(base.N)), abs=0.05)
+    s = base.settings
+    runs = lambda a: sum(float(a[k] > 0.5 and (k == 0 or a[k - 1] < 0.5)) for k in range(base.N))
+    outdoor = np.max([plan.share[u.id] for u in L.ac_units], axis=0)
+    lag = plan.cost["starts"] - s.start_cost * runs(outdoor) - s.indoor_start_cost * sum(runs(plan.share[u.id]) for u in L.ac_units)
+    # the starts: the outdoor unit's wear and the indoor units' own, and the warm-up's electricity
+    # (a start in the later steps counts as the share it adds)
+    assert abs(lag) < 0.05
+
+
+def test_indoor_units_take_turns_within_the_outdoor_run():
+    """The office, just started and warm enough, stops after its own five minutes; the outdoor
+    unit runs its fifteen all the same, another room taking over."""
+    pr = problem(lambda h: 0.3, Ta=(22.5, 17.0, 21.5, 21.0, 19.0))
+    pr.units[0].on, pr.units[0].since_min = True, 3.0
+    plan = mpc.solve(pr)
+    starts = (plan.t[:-1] - plan.t[0]) / MIN
+    mids = starts + np.diff(plan.t) / MIN / 2
+    assert plan.share["office"][0] > 0.99  # its own minimum run: the step under way
+    assert not plan.on["office"][(starts >= 3) & (starts < 15)].any()  # then off: it is warm
+    ac = np.max([plan.share[u] for u in ("office", "bedroom", "living")], axis=0)
+    assert (ac[mids < 12] > 0.99).all()  # the outdoor unit keeps its fifteen minutes
+
+
+def test_the_outdoor_pause_holds_every_indoor_unit():
+    """The office stopped two minutes ago: the bedroom, cold and off for long, waits out the
+    outdoor unit's pause too (each unit's own would have let it start at once)."""
+    pr = problem(lambda h: 0.3, Ta=(21.0, 16.5, 21.5, 21.0, 19.0))
+    pr.units[0].on, pr.units[0].since_min = False, 2.0
+    plan = mpc.solve(pr)
+    starts = (plan.t[:-1] - plan.t[0]) / MIN
+    mids = starts + np.diff(plan.t) / MIN / 2
+    for u in ("office", "bedroom", "living"):
+        assert not plan.on[u][mids < 8].any()
+    assert plan.on["bedroom"][(starts >= 8) & (starts < 30)].any()
+    alone = mpc.solve(dataclasses.replace(pr, settings=mpc.Settings(min_off_min=0.0)))
+    assert alone.on["bedroom"][mids < 8].any()  # with no pause of the outdoor unit's, sooner
+
+
+def test_outdoor_state():
+    pr = problem(lambda h: 0.3)
+    assert mpc.outdoor_state(pr, "heat") == (False, 1e9)
+    pr.units[0].since_min, pr.units[1].since_min = 4.0, 30.0
+    assert mpc.outdoor_state(pr, "heat") == (False, 4.0)  # off since the last one stopped
+    pr.units[1].on = True
+    assert mpc.outdoor_state(pr, "heat") == (True, 30.0)
+    pr.outdoor_since_min = 42.0  # another ran before it took over
+    assert mpc.outdoor_state(pr, "heat") == (True, 42.0)
+    pr.units[1].run_mode = "cool"
+    assert mpc.outdoor_state(pr, "heat") == (None, 1e9)  # in the other mode: it may stop to switch
 
 
 def test_start_energy_counts_and_bundles():
@@ -564,7 +612,9 @@ def test_a_start_check_holds_the_other_units():
     """Weighed with the other units as the plan has them: a solve of next to nothing."""
     log = []
     price = lambda h: 0.30 + 0.12 * (16 <= h % 24 < 20) - 0.08 * (h % 24 < 6) + 0.02 * np.sin(h * 2.1)
-    st = dataclasses.replace(mpc.Settings(), binary_h=1.0, time_limit_s=30)
+    # the on/off steps a quarter of an hour: the units start just after them, a start each to weigh
+    # (with an hour of them, the plan starts them within it, the indoor units taking turns)
+    st = dataclasses.replace(mpc.Settings(), binary_h=0.25, time_limit_s=30)
     pr = problem(price, Ta=(20.8, 18.8, 21.4, 21.8, 19.8), settings=st, t0=ms(2026, 1, 14, 13, 0))
     mpc.solve(pr, log)
     checks = [x for x in log if x[0].startswith("start ")]

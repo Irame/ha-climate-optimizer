@@ -6,8 +6,9 @@ The plan minimises, over a horizon reaching to the end of the known prices,
     +  the value of heat missing from the rooms at the end
 
 subject to the learned thermal model, each unit's lowest and highest fan
-level, the shared outdoor unit's capacity, minimum run and off times, and
-the times a unit must not run. On/off are binary, the heat between the
+level, the shared outdoor unit's capacity, its minimum run and off times and
+each unit's own (the indoor units may take turns within a run of the outdoor
+unit), and the times a unit must not run. On/off are binary, the heat between the
 lowest and highest level is continuous (the dispatcher turns it into fan
 levels minute by minute), and the comfort costs are convex pieces. That
 makes a mixed-integer linear programme, solved with HiGHS.
@@ -61,9 +62,12 @@ class Settings:
     fine_h: float = 2.0  # 5-minute steps up to here
     binary_h: float = 0.25  # on/off decided as such up to here, as a share of each step after
     mid_h: float = 6.0  # 15-minute steps up to here, 30 after
-    start_cost: float = 0.03  # € per compressor start (wear; its electricity is the model's)
-    min_run_min: float = 15.0  # the AC units (the compressor)
-    min_off_min: float = 10.0
+    start_cost: float = 0.03  # € per start of the outdoor unit (the compressor's wear; its electricity is the model's)
+    min_run_min: float = 15.0  # the outdoor unit: it runs while any AC unit does, the indoor units taking turns
+    min_off_min: float = 10.0  # and once stopped, no AC unit runs this long
+    indoor_min_run_min: float = 5.0  # each AC indoor unit on its own
+    indoor_min_off_min: float = 5.0
+    indoor_start_cost: float = 0.01  # € per start of an indoor unit: no switching a room for a fraction of a cent
     heater_min_run_min: float = 1.0  # heaters: no compressor to spare, no cost to a start
     heater_min_off_min: float = 1.0
     heater_off_after_run_min: float = 2.0  # a heater's run stopped or over: off this long, at once
@@ -162,6 +166,7 @@ class Problem:
     settings: Settings = field(default_factory=Settings)
     airing: Airing | None = None
     venting: Venting | None = None
+    outdoor_since_min: float | None = None  # some AC unit running: since they were last all off (their proxies' history)
 
     @property
     def N(self) -> int:
@@ -481,6 +486,20 @@ def _milp_highs(c, integ, lb, ub, A, lo, hi, s: Settings, start=None, start_coun
                                  mip_gap=info.mip_gap if mip else 0.0, message=h.modelStatusToString(ms), how=how)
 
 
+def outdoor_state(pr: Problem, mode: str) -> tuple[bool | None, float]:
+    """The outdoor unit now, for its own minimum run and pause in this mode: whether it runs, and
+    for how many minutes so. Running: since the AC units were last all off (from their history,
+    else the longest any running one has run); off: since the last one stopped. None: it runs in
+    the other mode (it may stop at once to switch, as a unit may)."""
+    ac = [u for u in pr.units if u.kind == "ac"]
+    here = [u for u in ac if u.on and (u.run_mode is None or u.run_mode == mode)]
+    if here:
+        return True, max(pr.outdoor_since_min or 0.0, max(u.since_min for u in here))
+    if any(u.on for u in ac):
+        return None, 1e9
+    return False, min((u.since_min for u in ac), default=1e9)
+
+
 def solve_mode(pr: Problem, mode: str, fix_on: dict[str, np.ndarray] | None = None,
                relax_airing: bool = False, what: str | None = None,
                start: dict[str, np.ndarray] | None = None, start_counts: bool = True) -> tuple[Plan | None, float]:
@@ -513,7 +532,7 @@ def solve_mode(pr: Problem, mode: str, fix_on: dict[str, np.ndarray] | None = No
         V.lb[X[0, i]] = V.ub[X[0, i]] = float(pr.x0[i])
 
     # units
-    Q, ON, ST, sign, info = [], [], [], [], []
+    Q, ON, ST, UB, sign, info = [], [], [], [], [], []
     for u in U:
         heats = u.kind == "heater" or mode == "heat"
         sgn = 1.0 if heats else -1.0
@@ -527,7 +546,8 @@ def solve_mode(pr: Problem, mode: str, fix_on: dict[str, np.ndarray] | None = No
         on_ub = allowed.astype(float)
         on_lb = np.zeros(N)
         starts = (pr.t[:-1] - pr.t[0]) / MIN  # minutes from now to each step's start
-        min_run, min_off = (s.min_run_min, s.min_off_min) if u.kind == "ac" else (s.heater_min_run_min, s.heater_min_off_min)
+        # each indoor unit on its own; the outdoor unit's own, below
+        min_run, min_off = (s.indoor_min_run_min, s.indoor_min_off_min) if u.kind == "ac" else (s.heater_min_run_min, s.heater_min_off_min)
         mids = starts + dts * 30.0  # a minimum run or pause holds a step when it lasts past its middle
         # a run in the other mode is no run of this one: it may stop at once to switch
         running = u.on and (u.kind == "heater" or u.run_mode is None or u.run_mode == mode)
@@ -553,7 +573,7 @@ def solve_mode(pr: Problem, mode: str, fix_on: dict[str, np.ndarray] | None = No
             want = (np.asarray(start[u.id], float) > 0.5).astype(float)
             st_idx.append(on[fine])
             st_val.append(np.clip(want, on_lb, on_ub)[fine])
-        st = V.add(N, lb=0.0, ub=1.0, c=s.start_cost if u.kind == "ac" else 0.0)
+        st = V.add(N, lb=0.0, ub=1.0, c=s.indoor_start_cost if u.kind == "ac" else 0.0)
         for k in range(N):
             R.add([q[k], on[k]], [1.0, -hi[k]], hi=0.0)
             R.add([q[k], on[k]], [1.0, -lo[k]], lo=0.0)
@@ -580,6 +600,7 @@ def solve_mode(pr: Problem, mode: str, fix_on: dict[str, np.ndarray] | None = No
         Q.append(q)
         ON.append(on)
         ST.append(st)
+        UB.append(on_ub)
         sign.append(sgn)
         info.append((u, lo, hi, el))
 
@@ -603,17 +624,47 @@ def solve_mode(pr: Problem, mode: str, fix_on: dict[str, np.ndarray] | None = No
         extra_lag = max(0.0, params.plant.get("lag_out", 0.0) - params.plant.get("lag_in", 0.0))
         q_first = float(np.mean([info[j][1].mean() for j in ac]))  # a unit's heat at its lowest level
         lag_kwh = q_first * extra_lag / 60.0 / cop(params, mode, np.full(N, 21.0), tout)
-        ostart = V.add(N, lb=0.0, ub=1.0, c=(e_start + lag_kwh) * pr.price) if e_start > 0 or extra_lag > 0 else None
-        running_now = float(any(u.on for u in U if u.kind == "ac"))
+        # its starts (the compressor's wear, the spike, the warm-up) and stops
+        ostart = V.add(N, lb=0.0, ub=1.0, c=s.start_cost + (e_start + lag_kwh) * pr.price)
+        ostop = V.add(N, lb=0.0, ub=1.0)
+        # It runs exactly while some AC unit does (in the on/off steps), and has its own minimum run
+        # and pause: within a run the indoor units may take turns, in a pause none starts.
+        starts = (pr.t[:-1] - pr.t[0]) / MIN
+        mids = starts + dts * 30.0
+        out_on, out_since = outdoor_state(pr, mode)
+        can = np.any([UB[j] > 0 for j in ac], axis=0)  # some AC unit may run in the step
+        asked = np.any([np.zeros(N, bool) if U[j].forced is None else np.asarray(U[j].forced, float) > 0 for j in ac], axis=0)
+        if out_on and out_since < s.min_run_min:
+            keep = mids < s.min_run_min - out_since
+            if (~can).any():
+                keep[np.flatnonzero(~can)[0]:] = False  # none may run (a lockout): the run ends early
+            for k in np.flatnonzero(keep):
+                V.lb[anyon[k]] = 1.0
+        if out_on is False and out_since < s.min_off_min:
+            for k in np.flatnonzero((mids < s.min_off_min - out_since) & ~asked):  # a unit asked to run starts anyway
+                V.ub[anyon[k]] = 0.0
+        # a run in the other mode is no run of this one: on in this one is a start
+        ran, was = (1.0 if out_on else 0.0), (0.0 if out_on is False else 1.0)
+        for k in range(N):
+            R.add([anyon[k]] + [ON[j][k] for j in ac], [1.0] + [-1.0] * len(ac), hi=0.0)
+            if k == 0:
+                R.add([ostart[0], anyon[0]], [1.0, -1.0], lo=-ran)
+                R.add([ostop[0], anyon[0]], [1.0, 1.0], lo=was)
+            else:
+                R.add([ostart[k], anyon[k], anyon[k - 1]], [1.0, -1.0, 1.0], lo=0.0)
+                R.add([ostop[k], anyon[k - 1], anyon[k]], [1.0, -1.0, 1.0], lo=0.0)
+            # on if started within its minimum run, off if stopped within its pause (unless a unit is
+            # asked to run): the starts or stops in that time summed, which bounds the plan tighter
+            # than each start and step on its own, and solves sooner
+            i0 = int(np.searchsorted(starts, starts[k] - s.min_run_min, side="right"))
+            R.add([anyon[k]] + [ostart[i] for i in range(i0, k + 1)], [1.0] + [-1.0] * (k + 1 - i0), lo=0.0)
+            if not asked[k]:
+                i0 = int(np.searchsorted(starts, starts[k] - s.min_off_min, side="right"))
+                R.add([anyon[k]] + [ostop[i] for i in range(i0, k + 1)], [1.0] * (k + 2 - i0), hi=1.0)
         if kq > 0:
             edges = np.array(EXTRA_EDGES)
             extra_slope = kq * (edges[1:] ** 2 - edges[:-1] ** 2) / np.diff(edges)  # kW of electricity per kW of heat
         for k in range(N):
-            if ostart is not None:
-                if k == 0:
-                    R.add([ostart[0], anyon[0]], [1.0, -1.0], lo=-running_now)
-                else:
-                    R.add([ostart[k], anyon[k], anyon[k - 1]], [1.0, -1.0, 1.0], lo=0.0)
             R.add([Q[j][k] for j in ac], [1.0] * len(ac), hi=float(cap[k]))
             for j in ac:
                 R.add([anyon[k], ON[j][k]], [1.0, -1.0], lo=0.0)
@@ -798,12 +849,12 @@ def solve_mode(pr: Problem, mode: str, fix_on: dict[str, np.ndarray] | None = No
         if extra_vars:
             sb = sb + np.array([float(np.dot(x[seg], extra_slope)) for seg in extra_vars])
         if ostart is not None:  # a start's energy, as power over its step
-            sb = sb + params.plant["Estart"] * np.clip(x[ostart], 0.0, 1.0) / dts
+            sb = sb + params.plant.get("Estart", 0.0) * np.clip(x[ostart], 0.0, 1.0) / dts
         electric += sb
         energy += float(np.sum(sb * pr.price * dts))
     starts_cost = float(sum(np.dot(x[ST[j]], V.c[ST[j][0]:ST[j][-1] + 1]) for j in range(nu)))
-    if ac and ostart is not None:  # the outdoor unit's warm-up, as the electricity to make it up
-        starts_cost += float(np.dot(np.clip(x[ostart], 0.0, 1.0), lag_kwh * pr.price))
+    if ac and ostart is not None:  # the outdoor unit's: its wear, and its warm-up as the electricity to make it up
+        starts_cost += float(np.dot(np.clip(x[ostart], 0.0, 1.0), s.start_cost + lag_kwh * pr.price))
     comfort_cost = float(np.dot(x[seg_vars], np.array(V.c)[seg_vars])) if seg_vars else 0.0
     term_cost = float(np.dot(x[term_vars], np.array(V.c)[term_vars])) if term_vars else 0.0
     plan = Plan(
@@ -934,7 +985,9 @@ def _forced_at(u: UnitSpec, k: int) -> bool:
 def start_window(pr: Problem) -> tuple[int, int]:
     """The on/off steps (how many), and the step from which a start counted whole is weighed:
     the latest from which a minimum run still fits in them (now, when they are hardly longer
-    than one: with the default quarter of an hour, a start now)."""
+    than one: with the default quarter of an hour, a start now). The longer minimum run, the
+    outdoor unit's: with an indoor unit's shorter one, a start weighed a little ahead was put
+    off again by the next plan."""
     s = pr.settings
     fine = (pr.t[:-1] - pr.t[0]) < s.binary_h * 3.6e6
     nf = int(fine.sum())
@@ -942,7 +995,8 @@ def start_window(pr: Problem) -> tuple[int, int]:
         return nf, 0
     starts = (pr.t[:-1] - pr.t[0]) / MIN
     end = (pr.t[nf] - pr.t[0]) / MIN  # where the on/off steps end
-    fits = np.flatnonzero(fine & (end - starts >= s.min_run_min - 1e-9))
+    run = max(s.min_run_min, s.indoor_min_run_min)
+    fits = np.flatnonzero(fine & (end - starts >= run - 1e-9))
     ks = int(fits[-1]) if len(fits) else 0
     return nf, (0 if starts[ks] < 5 else ks)
 
@@ -959,6 +1013,8 @@ def start_now_or_later(pr: Problem, plan: Plan, obj: float) -> Plan:
     soon = (pr.t[:-1] - pr.t[0]) < s.binary_h * 3.6e6 + 15 * MIN
     starts = (pr.t[:-1] - pr.t[0]) / MIN
     e_start = pr.sys.params.plant.get("Estart", 0.0)
+    out_on, out_since = outdoor_state(pr, plan.mode)
+    out_paused = out_on is False and starts[ks] < s.min_off_min - out_since  # no start before the outdoor unit's pause is over
     for u in pr.units:
         sh = plan.share[u.id]
         if u.kind != "ac" or u.forced is not None or nf == 0 or sh[:nf].max() > 0.5 or nf >= pr.N:
@@ -967,10 +1023,13 @@ def start_now_or_later(pr: Problem, plan: Plan, obj: float) -> Plan:
         if not later or sh[later[0]] > 0.99:
             continue
         allowed = np.ones(pr.N, bool) if u.allowed is None else np.asarray(u.allowed, bool)
-        if not allowed[ks:nf].all() or (not u.on and starts[ks] < s.min_off_min - u.since_min) or plan.mode not in u.modes:
+        if (not allowed[ks:nf].all() or (not u.on and starts[ks] < s.indoor_min_off_min - u.since_min) or out_paused
+                or plan.mode not in u.modes):
             continue
         k = later[0]
-        discount = (1.0 - sh[k]) * (s.start_cost + e_start * float(pr.price[k]))  # the part of the start not counted
+        # the part of the start not counted: the indoor unit's, and the outdoor unit's if it starts with it
+        alone = not any(plan.share[x.id][k] > 0.5 for x in pr.units if x.kind == "ac" and x.id != u.id)
+        discount = (1.0 - sh[k]) * (s.indoor_start_cost + (s.start_cost + e_start * float(pr.price[k]) if alone else 0.0))
         f = np.zeros(pr.N)
         f[ks:nf] = 1.0
         if u.hold:

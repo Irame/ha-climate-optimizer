@@ -26,7 +26,7 @@ from .comfort import resolve
 from .config import DATA, ConfigStore
 from .ha import HomeAssistant
 from .model.dataset import build_grid, parse_rows, power_kw
-from .planner import Planner
+from .planner import Planner, ac_running
 from .store import Store
 from .trainer import Trainer
 
@@ -734,18 +734,7 @@ def defrost_minutes(store, mapping: dict, meta: dict, layout, start: int, end: i
         ok = (i >= 0) & (t - st[np.clip(i, 0, None)] < 5 * MIN)
         from .model.dataset import _unit_w
         kw[ok] = sv[i[ok]] * _unit_w(meta, ph)
-    run = np.zeros(len(t), bool)
-    for u in layout.units:
-        prox = ((mapping.get("units") or {}).get(u.id) or {}).get("proxy")
-        if u.kind != "ac" or not prox:
-            continue
-        rows = store.rows(prox, int(t[0]), int(end))
-        if not rows:
-            continue
-        rt = np.array([float(r[0]) for r in rows])
-        act = np.array([len(r) > 4 and r[4] in ("heating", "preheating", "defrosting") for r in rows])
-        i = np.searchsorted(rt, t, side="right") - 1
-        run |= (i >= 0) & act[np.clip(i, 0, None)]
+    run = ac_running(store, mapping, layout, t, ("heating", "preheating", "defrosting"))
     tout = np.full(len(t), np.nan)
     w = mapping.get("weather")
     if w and (rows := store.rows(w, int(t[0]), int(end))):

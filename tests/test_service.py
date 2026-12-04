@@ -1149,3 +1149,23 @@ def test_models_kept_and_the_level_hold_are_settings(client, monkeypatch):
     finally:
         client.svc.store.put("models", keep[0] or [])
         client.svc.store.put("model_id", keep[1])
+
+
+def test_how_long_the_outdoor_unit_has_run(tmp_path):
+    """From the proxies' history: one unit taking over from another is no stop of the outdoor unit."""
+    from climate_optimizer.planner import MIN, outdoor_run_min
+    from climate_optimizer.store import Store
+
+    st = Store(tmp_path / "s.db")
+    L = default_layout()
+    mapping = {"units": {u.id: {"proxy": f"climate.{u.id}"} for u in L.units}}
+    now = 1_800_000_000_000
+    row = lambda t, action: [t, "auto", 21.0, 20.5, action, "low", None]
+    st.add_rows("climate.office", [row(now - 60 * MIN, "idle"), row(now - 20 * MIN, "heating"), row(now - 2 * MIN, "idle")])
+    st.add_rows("climate.bedroom", [row(now - 60 * MIN, "idle"), row(now - 8 * MIN, "heating")])
+    assert outdoor_run_min(st, mapping, L, now, 30) == pytest.approx(20.0)  # since the office started, not the bedroom
+    assert outdoor_run_min(st, mapping, L, now, 15) == 15.0  # longer than asked about
+    st.add_rows("climate.bedroom", [row(now - 1 * MIN, "idle")])
+    assert outdoor_run_min(st, mapping, L, now, 30) == 0.0  # none runs: by the history, off
+    st.add_rows("climate.living", [row(now - 30 * MIN, "idle"), row(now - 5 * MIN, "heating")])
+    assert outdoor_run_min(st, mapping, L, now, 30) == pytest.approx(20.0)  # living took over before the bedroom stopped
