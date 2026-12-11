@@ -606,3 +606,26 @@ def test_room_size_and_rated_capacity_set_where_training_starts():
         dd["zones"][0].update(bad)
         with pytest.raises(ValueError):
             Layout.from_dict(dd)
+
+
+def test_a_window_new_to_a_room_lets_heat_out():
+    """The bath (a heater room) given a window sensor: a window that lets heat out before training,
+    and the training starts there, not from the 0 a model trained without it has."""
+    import dataclasses
+
+    from climate_optimizer.model.fit import _merged
+    from climate_optimizer.model.layout import SMALL_WINDOW_HW, default_layout, default_params
+    from climate_optimizer.planner import matching_params
+
+    L0 = default_layout()
+    L = dataclasses.replace(L0, zones=tuple(dataclasses.replace(z, windows=True) if z.id == "bath" else z for z in L0.zones))
+    assert default_params(L0).zones["bath"]["Hw"] == 0.0
+    assert default_params(L).zones["bath"]["Hw"] == SMALL_WINDOW_HW
+    trained = default_params(L0)
+    trained.zones["bath"]["Hw"] = 0.0
+    trained.zones["bath"]["Ca"] = 0.3
+    assert _merged(default_params(L), trained).zones["bath"]["Hw"] == SMALL_WINDOW_HW
+    m = matching_params(trained, L)
+    assert m.zones["bath"]["Hw"] == SMALL_WINDOW_HW and m.zones["bath"]["Ca"] == 0.3
+    trained.zones["bath"]["Hw"] = 0.04  # learned with it: kept
+    assert matching_params(trained, L).zones["bath"]["Hw"] == 0.04

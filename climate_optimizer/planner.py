@@ -102,7 +102,10 @@ def matching_params(params: Params | None, layout: Layout, offsets: dict[str, li
         params = regrid_units(Params.from_dict(json.loads(json.dumps(params.to_dict()))), offsets)
     for z in base.zones:
         if z in params.zones:
+            hw = base.zones[z].get("Hw", 0.0)
             base.zones[z].update(params.zones[z])
+            if hw > 0 and base.zones[z].get("Hw", 0.0) <= 0:  # trained before the room had a window sensor
+                base.zones[z]["Hw"] = hw
     for k in base.links:
         if k in params.links:
             base.links[k] = params.links[k]
@@ -810,13 +813,15 @@ class Planner:
                 for uid in here:
                     proxies[uid]["comfort"] = None
         airing = None
-        if cfg.airing.enabled and layout.window_zones:
+        if cfg.airing.enabled and self.aired_zones(layout):
             airing, info["airing"] = self.airing_spec(now_ms, t, comfort, x0, layout, tz, events)
         venting = None
-        if cfg.airing.venting and layout.window_zones:
+        if cfg.airing.venting and self.aired_zones(layout):
             venting = self.venting_spec(now_ms, t, comfort, x0, layout, res, open_zone, st)
-            if venting.open_now.any():
-                win[:] = 0.0  # open everywhere: the venting's own, and the plan says until when
+            if venting.open_now.any():  # open everywhere aired: the venting's own, and the plan says until when
+                for j, z in enumerate(layout.window_zones):
+                    if z in venting.tref:
+                        win[:, j] = 0.0
         out_since = None  # how long the outdoor unit has run, by the history: the units' own times miss one taking over from another
         if any(u.on for u in units if u.kind == "ac"):
             try:
@@ -834,6 +839,11 @@ class Planner:
         return pr, info
 
     # ---- airing ----
+    def aired_zones(self, layout: Layout) -> list[str]:
+        """The window rooms aired with the others (and opened to cool): all but those left out."""
+        out = set(self.cfg.airing.not_aired or ())
+        return [z for z in layout.window_zones if z not in out]
+
     def airing_done_today(self, now_ms: float, tz) -> tuple[int, float | None]:
         """Airings since midnight, from the window sensors: stretches with windows open
         in at least half the window rooms, for long enough (one tilted window is not
@@ -844,7 +854,7 @@ class Planner:
         t0 = int(midnight.timestamp() * 1000)
         spans = []
         zmap = self.cfg.mapping.get("zones") or {}
-        rooms = [zid for zid in self.cfg.layout_obj().window_zones if (zmap.get(zid) or {}).get("windows")]
+        rooms = [zid for zid in self.aired_zones(self.cfg.layout_obj()) if (zmap.get(zid) or {}).get("windows")]
         for zid in rooms:
             for w in zmap[zid]["windows"]:
                 rows = self.store.rows(w, t0, int(now_ms))
@@ -914,7 +924,7 @@ class Planner:
             info["none"] = "done today" if done >= a.per_day else "no allowed time in the plan"
             return None, info
         N = len(t) - 1
-        tref = {z: self.expected_air(t, z, layout, x0) for z in layout.window_zones}
+        tref = {z: self.expected_air(t, z, layout, x0) for z in self.aired_zones(layout)}
         return mpc.Airing(cand=cand, groups=groups, min_gap_ms=gap, tref=tref), info
 
     def expected_air(self, t: np.ndarray, z: str, layout: Layout, x0: np.ndarray) -> np.ndarray:
@@ -951,10 +961,11 @@ class Planner:
         starts_min = (t[:-1] - now_ms) / MIN
         allowed = ~np.array(res.no_venting, bool)
         open_now = np.zeros(N)
-        if open_zone and open_zone >= set(layout.window_zones):
+        aired = self.aired_zones(layout)
+        if aired and open_zone >= set(aired):
             open_now[starts_min < st.window_assume_open_min] = 1.0
             allowed |= open_now > 0
-        tref = {z: self.expected_air(t, z, layout, x0) for z in layout.window_zones}
+        tref = {z: self.expected_air(t, z, layout, x0) for z in aired}
         return mpc.Venting(allowed=allowed, open_now=open_now, hassle=self.cfg.airing.vent_hassle_eur, tref=tref)
 
     def windows_open(self) -> dict[str, float]:
@@ -1036,7 +1047,7 @@ class Planner:
         if a.venting:
             nxt = next((p for p in periods if p[1] > now), None)
             attrs = {"friendly_name": "Climate optimizer: open windows to cool", "device_class": "timestamp",
-                     "icon": "mdi:window-open-variant", "rooms": [z.name for z in layout.zones if z.windows]}
+                     "icon": "mdi:window-open-variant", "rooms": [z.name for z in layout.zones if z.id in self.aired_zones(layout)]}
             if nxt and not (open_w and nxt[0] <= now):
                 state = iso(max(nxt[0], now))
                 attrs["until"] = iso(nxt[1])
@@ -1093,7 +1104,7 @@ class Planner:
         ai["suggested"] = list(nxt) if nxt else None
         layout = self.cfg.layout_obj()
         attrs = {"friendly_name": "Climate optimizer: airing", "device_class": "timestamp", "icon": "mdi:window-open-variant",
-                 "duration_min": a.duration_min, "rooms": [z.name for z in layout.zones if z.windows],
+                 "duration_min": a.duration_min, "rooms": [z.name for z in layout.zones if z.id in self.aired_zones(layout)],
                  "done_today": ai.get("done_today")}
         if nxt:
             state = datetime.fromtimestamp(nxt[0] / 1000, timezone.utc).isoformat()

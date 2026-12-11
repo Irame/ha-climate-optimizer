@@ -95,7 +95,8 @@ class TrainExclude(BaseModel):
 
 
 class AiringConfig(BaseModel):
-    """One airing of the whole apartment at a time: every room with a window sensor at once."""
+    """One airing of the whole apartment at a time: every room with a window sensor at once (but those
+    left out)."""
     model_config = ConfigDict(extra="ignore")
     enabled: bool = False
     duration_min: float = Field(10.0, ge=2, le=60)
@@ -107,6 +108,9 @@ class AiringConfig(BaseModel):
     vent_hassle_eur: float = Field(0.10, ge=0, le=5)  # what opening them is worth avoiding, each time
     vent_sensor: str = "sensor.climate_optimizer_venting"
     close_sensor: str = "sensor.climate_optimizer_close_windows"  # when open windows are best closed
+    # window rooms not aired with the others (the bath, aired after a shower): not opened for an airing
+    # or to cool, their units not held off for it; an open window there still counts as open
+    not_aired: list[str] = Field(default_factory=list)
 
 
 class Config(BaseModel):
@@ -171,6 +175,11 @@ class Config(BaseModel):
         for r in self.rules:
             if r.get("action") == "comfort" and r.get("function") not in fids:
                 raise ValueError(f"rule {r.get('name')}: no comfort function {r.get('function')}")
+        # a room given a window sensor has windows: the model reckons with them (Hw), the plan with them open
+        zmap = self.mapping.get("zones") or {}
+        for z in self.layout.get("zones") or []:
+            if not z.get("windows") and ((zmap.get(z.get("id")) or {}).get("windows") or []):
+                z["windows"] = True
         return self
 
     # typed views

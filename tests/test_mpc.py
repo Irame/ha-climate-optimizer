@@ -30,8 +30,8 @@ def steady_x0(params, layout, Ta, tout):
 
 
 def problem(price_fn, tout=2.0, Ta=(20.5, 19.0, 20.5, 21.5, 19.5), settings=None, functions=None, units=None,
-            comfort=None, t0=None):
-    L = default_layout()
+            comfort=None, t0=None, layout=None):
+    L = layout or default_layout()
     P = default_params(L)
     S = build(L, P)
     st = settings or mpc.Settings()
@@ -217,6 +217,33 @@ def test_airing_goes_where_it_costs_least():
     pr.airing = airing_for(pr, [ms(2026, 1, 14, 19), ms(2026, 1, 15, 12)])
     forced = mpc.solve(pr)
     assert forced.airing_cost > plan.airing_cost
+
+
+def bath_with_window():
+    L = default_layout()
+    return dataclasses.replace(L, zones=tuple(dataclasses.replace(z, windows=True) if z.id == "bath" else z for z in L.zones))
+
+
+def test_a_room_left_out_of_the_airing_keeps_its_heater():
+    """The bath with a window sensor: aired with the others, its heater is held off and its window
+    lets the heat out; left out (no tref for it), neither."""
+    L = bath_with_window()
+    pr = problem(lambda h: 0.3, layout=L)
+    a = ms(2026, 1, 14, 14, 30)  # two five-minute steps
+    pr.airing = mpc.Airing(cand=[(a, a + 10 * MIN)], groups=[([0], 1)], min_gap_ms=4 * 3.6e6,
+                           tref={z: pr.comfort[z] for z in L.window_zones})
+    k = int(np.searchsorted(pr.t, a, side="right")) - 1
+    both = mpc.solve(pr)
+    assert both.airing and both.share["bath"][k] < 1e-6 and both.share["bath"][k + 1] < 1e-6
+    pr.airing = dataclasses.replace(pr.airing, tref={z: pr.comfort[z] for z in L.window_zones if z != "bath"})
+    apart = mpc.solve(pr)
+    assert apart.airing
+    k2 = int(np.searchsorted(pr.t, a + 10 * MIN, side="right"))
+    assert apart.temp["bath"][k2] > both.temp["bath"][k2] + 0.3
+    # the other window rooms' units stay off either way
+    for u in pr.units:
+        if u.kind == "ac":
+            assert apart.share[u.id][k] < 1e-6
 
 
 def test_airing_that_cannot_fit_is_left_out():

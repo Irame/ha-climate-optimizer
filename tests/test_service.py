@@ -338,6 +338,43 @@ def test_airing_is_planned_and_published(client):
     assert world.extra["sensor.climate_optimizer_airing"][0] == "unknown"
 
 
+def test_a_window_sensor_in_the_bath(client):
+    """A window sensor in the bath: the layout gets its windows, the model a window that lets heat out
+    (not the 0 trained before), and left out of the airing, a bath window open alone is no airing."""
+    svc = client.svc
+    p = svc.planner
+    cfg0 = svc.cfgs.config
+    old = {"layout": json.loads(json.dumps(cfg0.layout)), "mapping": json.loads(json.dumps(cfg0.mapping)),
+           "airing": cfg0.airing.model_dump()}
+    m = json.loads(json.dumps(cfg0.mapping))
+    m.setdefault("zones", {}).setdefault("bath", {})["windows"] = ["binary_sensor.test_bath_window"]
+    try:
+        r = client.put("/api/config", json={"mapping": m, "airing": {**old["airing"], "enabled": True, "not_aired": ["bath"]}})
+        assert r.status_code == 200, r.text
+        lay = svc.cfgs.config.layout_obj()
+        assert "bath" in lay.window_zones
+        assert client.get("/api/config").json()["airing"]["not_aired"] == ["bath"]
+        assert p.aired_zones(lay) == [z for z in lay.window_zones if z != "bath"]
+        trained = Params.from_dict(json.loads(json.dumps(p.params.to_dict())))
+        trained.zones["bath"]["Hw"] = 0.0  # as trained without the window
+        p.params, keep = trained, p.params
+        try:
+            _, params = p.model()
+            assert params.zones["bath"]["Hw"] > 0.05
+        finally:
+            p.params = keep
+        # the bath window open half an hour alone: no airing
+        tz = p.tz()
+        now = datetime.now(tz)
+        t0 = int(now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp() * 1000)
+        nowms = now.timestamp() * 1000
+        if nowms - t0 > 40 * 60_000:
+            svc.store.add_rows("binary_sensor.test_bath_window", [[t0 + 60_000, "on"], [t0 + 31 * 60_000, "off"]])
+            assert p.airing_done_today(nowms, tz)[0] == 0
+    finally:
+        client.put("/api/config", json=old)
+
+
 def test_airing_done_today_counts_the_windows(client):
     from climate_optimizer.config import AiringConfig
 

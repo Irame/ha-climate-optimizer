@@ -133,25 +133,26 @@ class UnitSpec:
 
 @dataclass
 class Airing:
-    """Airing the whole apartment: a candidate opens every window zone for its interval."""
+    """Airing the whole apartment: a candidate opens the window zones aired (those in tref) for its
+    interval; a window room left out (the bath) is not opened with them, its units not held off."""
 
     cand: list[tuple[int, int]]  # (start ms, end ms)
     groups: list[tuple[list[int], int]]  # the candidates of a day, and how many of them to take
     # The first day is decided as such; later ones as shares, the best taken: they only
     # preview, are planned again on their day, and keep the problem quick.
     min_gap_ms: float  # from one airing's start to the next
-    tref: dict[str, np.ndarray]  # window zone -> (N,) the air temperature its loss is reckoned from
+    tref: dict[str, np.ndarray]  # window zone aired -> (N,) the air temperature its loss is reckoned from
 
 
 @dataclass
 class Venting:
     """Windows open for as long as it pays, to cool with the outside air (a summer night):
-    every window zone at once, a share of each step, each opening priced for the bother."""
+    every window zone aired (those in tref) at once, a share of each step, each opening priced for the bother."""
 
     allowed: np.ndarray  # (N,) bool: may be open then
     open_now: np.ndarray  # (N,) share already open (windows open now, for their first minutes)
     hassle: float  # € for opening them
-    tref: dict[str, np.ndarray]  # window zone -> (N,) the air temperature the exchange is reckoned from
+    tref: dict[str, np.ndarray]  # window zone aired -> (N,) the air temperature the exchange is reckoned from
 
 
 @dataclass
@@ -726,7 +727,7 @@ def solve_mode(pr: Problem, mode: str, fix_on: dict[str, np.ndarray] | None = No
                     air_open.setdefault(k, []).append((c, ov))
                 if pr.t[k + 1] > a and pr.t[k + 1] <= b + 30 * MIN:  # its end of step falls in it, or soon after
                     air_soft.setdefault(k, []).append(c)
-        win_units = [j for j, u in enumerate(U) if u.zone in layout.window_zones]
+        win_units = [j for j, u in enumerate(U) if u.zone in A.tref]
         for k, opens in air_open.items():
             for c, ov in opens:
                 for j in win_units:
@@ -741,7 +742,7 @@ def solve_mode(pr: Problem, mode: str, fix_on: dict[str, np.ndarray] | None = No
         VENT = np.concatenate([V.add(int(fine.sum()), lb=lb[fine], ub=np.asarray(vt.allowed, float)[fine], integer=True),
                                V.add(int((~fine).sum()), lb=lb[~fine], ub=np.asarray(vt.allowed, float)[~fine])])
         vopen = V.add(N, lb=0.0, ub=1.0, c=vt.hassle)
-        win_units = [j for j, u in enumerate(U) if u.zone in layout.window_zones]
+        win_units = [j for j, u in enumerate(U) if u.zone in vt.tref]
         for k in range(N):
             if k == 0:
                 R.add([vopen[0], VENT[0]], [1.0, -1.0], lo=-float(vt.open_now[0] > 0))
@@ -774,13 +775,14 @@ def solve_mode(pr: Problem, mode: str, fix_on: dict[str, np.ndarray] | None = No
                         cols.append(ST[j][k])
                         vals.append(b * sign[j] * float(info[j][1][k]) * lag_in / 60.0 / dts[k])
             if len(VENT):  # open to cool: Hw (Tout - Ta), Ta as reckoned
-                coef = sum(Bd[i, sl_w.start + jw] * (tout[k] - pr.venting.tref[z][k]) for jw, z in enumerate(layout.window_zones))
+                coef = sum(Bd[i, sl_w.start + jw] * (tout[k] - pr.venting.tref[z][k]) for jw, z in enumerate(layout.window_zones)
+                           if z in pr.venting.tref)
                 if coef:
                     cols.append(VENT[k])
                     vals.append(-coef)
             for c, ov in air_open.get(k, []):  # an open window: Hw (Tout - Ta), Ta taken as the reference
                 coef = sum(Bd[i, sl_w.start + jw] * ov * (1.0 - pr.window[k, jw]) * (tout[k] - pr.airing.tref[z][k])
-                           for jw, z in enumerate(layout.window_zones))
+                           for jw, z in enumerate(layout.window_zones) if z in pr.airing.tref)
                 if coef:
                     cols.append(AIR[c])
                     vals.append(-coef)
@@ -803,7 +805,7 @@ def solve_mode(pr: Problem, mode: str, fix_on: dict[str, np.ndarray] | None = No
                     seg_vars.append(v)
                     seg_zone.setdefault(z, []).append(v)
                 # below: Ta + sum >= Tc ; above: -Ta + sum >= -Tc
-                if sgn > 0 and z in layout.window_zones:  # aired and the half hour after: too cold is the point
+                if sgn > 0 and len(AIR) and z in pr.airing.tref:  # aired and the half hour after: too cold is the point
                     for c in air_soft.get(k, []):
                         cols.append(AIR[c])
                         vals.append(10.0)

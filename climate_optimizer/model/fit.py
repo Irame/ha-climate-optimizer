@@ -226,7 +226,8 @@ def _merged(base: Params, other: Params) -> Params:
     for z, zp in d["zones"].items():
         oz = o["zones"].get(z, {})
         for k in zp:
-            if k in oz and not (k in ("sD", "sE", "sS", "sW") and zp[k] == 0.0):  # no sun stays no sun
+            if k in oz and not (k in ("sD", "sE", "sS", "sW") and zp[k] == 0.0) \
+                    and not (k == "Hw" and zp[k] > 0 and oz[k] <= 0):  # no sun stays no sun; a new window lets heat out
                 zp[k] = oz[k]
     for k in d["links"]:
         if k in o["links"]:

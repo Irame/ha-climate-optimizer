@@ -13,6 +13,9 @@ DEFAULT_HEIGHT_M = 2.5
 # 2.5 m (air and what warms with it per m³; surfaces, walls and the couplings per m² of floor)
 PER_SIZE = {"Ca": 0.0071, "Cm": 0.071, "Cw": 0.21, "Ham": 0.025, "Hmw": 0.011}
 LEVEL_SHARES = (0.35, 1.0)  # an AC unit's lowest and top level, as shares of the top
+# What an open window lets out (kW/K) in a room whose kind has none before training (a bath with a
+# heater, the hallway): half a usual room's, a bath's window being small
+SMALL_WINDOW_HW = 0.06
 
 
 @dataclass(frozen=True)
@@ -184,6 +187,8 @@ def default_params(layout: Layout) -> Params:
                      sD=0.6, sE=0.0, sS=0.8, sW=0.0)
         if not z.windows:
             p["Hw"] = 0.0
+        elif p["Hw"] <= 0:  # a window sensor in the bath: its window lets heat out too
+            p["Hw"] = SMALL_WINDOW_HW
         if not z.solar:
             p.update(sD=0.0, sE=0.0, sS=0.0, sW=0.0)
         for f in "ESW":

@@ -947,6 +947,7 @@ pages.comfort = async (redraw) => {
   html += `<div class="card"><h3>Calendar</h3><div class="fields"><label class="field">Calendar entity<select id="cal">${entityOptions('calendar', D.calendar, '— no calendar —')}</select></label></div>
     <p class="hint">Events override every rule for their time. The title says what: <code>Wohnzimmer: Relaxed</code> picks a comfort function, <code>Schlafzimmer: aus</code> keeps the units there off, <code>Alle: +1</code> raises every comfort temperature by 1 K, <code>Wohnzimmer: 23 °C</code> has the room at 23 °C from the event's start to its end (heated ahead), <code>Schlafzimmer: Stufe 1</code> (or <code>leise</code> for the quietest) limits the fan level there, <code>Lüften: aus</code> suggests no airing then. Rooms match by their name, id, the usual German names (Büro, Schlafzimmer, Wohnzimmer, Küche, Bad, Flur) or the names given in Settings; functions by name or id, and Normal, Entspannt, Streng, Frostschutz.</p></div>`;
   const A = D.airing, windowRooms = L.zones.filter(z => z.windows && (S.config.mapping?.zones?.[z.id]?.windows || []).length);
+  const notAired = new Set(A.not_aired || []), airedRooms = windowRooms.filter(z => !notAired.has(z.id));
   const airRule = D.rules.some(r => r.action === 'no_airing' && r.enabled);
   html += `<div class="card"><h3>Airing</h3>
     <label class="check"><input type="checkbox" id="air-on" ${A.enabled ? 'checked' : ''}> Suggest when to air the whole apartment</label>
@@ -956,14 +957,16 @@ pages.comfort = async (redraw) => {
       <label class="field adv">At least apart (h)<input type="number" min="0.5" max="12" step="0.5" data-air="min_gap_h" value="${A.min_gap_h}"></label>
       <label class="field adv">Sensor in Home Assistant<input data-air="sensor" value="${esc(A.sensor)}" placeholder="none"></label>
     </div>
+    ${windowRooms.length > 1 ? `<div class="row" style="margin-top:10px"><span class="hint" style="margin:0">Rooms aired:</span><div class="days">${windowRooms.map(z => `<label><input type="checkbox" data-aired="${z.id}" ${notAired.has(z.id) ? '' : 'checked'}>${esc(z.name)}</label>`).join('')}</div></div>
+    <p class="hint" style="margin-top:4px">A room left out (a bathroom aired after a shower, say) is not opened with the others, for an airing or to cool, and its units are not held off for it; open, its window still lets heat out and keeps its units off.</p>` : ''}
     <label class="check adv" style="margin-top:12px"><input type="checkbox" id="vent-on" ${A.venting ? 'checked' : ''}> Also open the windows to cool, for as long as it pays (summer nights)</label>
     <div class="fields adv" style="margin-top:10px">
       <label class="field">Opening them is worth avoiding (€ each time)<input type="number" min="0" max="5" step="0.05" data-air="vent_hassle_eur" value="${A.vent_hassle_eur ?? 0.1}"></label>
       <label class="field">Sensor: when to open them<input data-air="vent_sensor" value="${esc(A.vent_sensor || '')}"></label>
       <label class="field">Sensor: when to close open windows<input data-air="close_sensor" value="${esc(A.close_sensor || '')}"></label>
     </div>
-    <p class="hint adv">To cool, the plan opens every window room at once for as long as the outside air does better than the units, over night too, and as often as it pays for the bother priced above; the units there stay off meanwhile. A <b>No venting</b> rule keeps it from those times. The close sensor says when open windows are best closed, whoever opened them: at the end of an airing or a venting, after the airing minutes when it heats, at once when it cools and it is warmer outside.</p>
-    <p class="hint">The plan puts it where the heat let out and heated back costs least (when cooling: where the outside air cools best), with the units in the window rooms off meanwhile, on the hour or half hour. Not when a <b>No airing</b> rule or a <code>Lüften: aus</code> event says so. Airings done today are seen at the window sensors${windowRooms.length ? ' (' + windowRooms.map(z => esc(z.name)).join(', ') + ')' : ''}. Home Assistant gets the next one as a timestamp sensor, with its end and extra cost as attributes, to notify with.</p>
+    <p class="hint adv">To cool, the plan opens every room aired at once for as long as the outside air does better than the units, over night too, and as often as it pays for the bother priced above; the units there stay off meanwhile. A <b>No venting</b> rule keeps it from those times. The close sensor says when open windows are best closed, whoever opened them: at the end of an airing or a venting, after the airing minutes when it heats, at once when it cools and it is warmer outside.</p>
+    <p class="hint">The plan puts it where the heat let out and heated back costs least (when cooling: where the outside air cools best), with the units in the rooms aired off meanwhile, on the hour or half hour. Not when a <b>No airing</b> rule or a <code>Lüften: aus</code> event says so. Airings done today are seen at the window sensors${airedRooms.length ? ' (' + airedRooms.map(z => esc(z.name)).join(', ') + ')' : ''}. Home Assistant gets the next one as a timestamp sensor, with its end and extra cost as attributes, to notify with.</p>
     ${A.enabled && !windowRooms.length ? '<div class="msg">No room has window sensors yet: set them in <a href="#settings">Settings</a>, the plan airs the rooms that have them.</div>' : ''}
     ${A.enabled && !airRule ? '<div class="row"><span class="hint">No rule keeps it from the night.</span><button id="air-night">Add “No airing at night”</button></div>' : ''}
   </div>`;
@@ -1032,6 +1035,9 @@ pages.comfort = async (redraw) => {
   $('#cal').onchange = e => { D.calendar = e.target.value; };
   const nightRule = () => ({ id: 'night-no-airing', name: 'No airing at night', action: 'no_airing', zones: [], units: [], function: null, offset: 0, rrule: 'FREQ=DAILY', dtstart: localDate(), start: '22:00', end: '07:00', priority: 10, enabled: true });
   $('#vent-on').onchange = e => { A.venting = e.target.checked; };
+  root.querySelectorAll('[data-aired]').forEach(b => b.onchange = () => {
+    A.not_aired = [...root.querySelectorAll('[data-aired]')].filter(x => !x.checked).map(x => x.dataset.aired);
+  });
   $('#air-on').onchange = e => {
     A.enabled = e.target.checked;
     if (A.enabled && !D.rules.some(r => r.action === 'no_airing')) D.rules.unshift(nightRule());  // nights off, to start with
@@ -1663,7 +1669,7 @@ pages.settings = async () => {
   const cell = (label, info, body, adv) => `<td${adv ? ' class="adv"' : ''}><span class="cell-lab">${lab(label, info)}</span>${body}</td>`;
   const I = {
     thermo: 'The room’s air temperature.',
-    windows: 'Open, they let heat out (the model knows how much), and the units in the room stay off.',
+    windows: 'Open, they let heat out (the model knows how much), and the units in the room stay off. Any room can have them: a room’s first one makes the model reckon with its windows (from the next training it knows how much).',
     facades: 'Where the room gets its sun from. Ticked, the model looks for direct sun only from those sides (north gets none), which it learns much sooner; none ticked, it looks everywhere. Retrain after changing it.',
     aliases: 'Other names for the room in calendar events, comma separated, e.g. "Wohnzimmer, Küche".',
     size: 'Floor area (m²) and ceiling height (m; empty: 2.5). With them the model starts from heat stores of the room’s size (a big room with a high ceiling holds more heat, and takes more to warm) and keeps near that; without, from a typical room of its kind. The next training uses it; “Train from scratch” on the Model page starts over from it.',
@@ -1678,7 +1684,7 @@ pages.settings = async () => {
     const fac = z.facades || [];
     rooms += `<tr><th scope="row">${esc(z.name)}</th>
       ${cell('Thermometer', I.thermo, entitySelect(`mapping.zones.${z.id}.thermometer`, 'temp', M.zones[z.id].thermometer || ''))}
-      ${cell('Window and door sensors', I.windows, z.windows ? entityMulti(`mapping.zones.${z.id}.windows`, 'opening', M.zones[z.id].windows) : '<span class="hint">none in the layout</span>')}
+      ${cell('Window and door sensors', I.windows, entityMulti(`mapping.zones.${z.id}.windows`, 'opening', M.zones[z.id].windows || []))}
       ${cell('Floor area × ceiling', I.size, `<div class="size-in"><input type="number" step="0.5" min="1" max="500" data-area="${z.id}" value="${z.area_m2 ?? ''}" placeholder="–" aria-label="floor area"> m² ×
         <input type="number" step="0.05" min="1.5" max="10" data-height="${z.id}" value="${z.height_m ?? ''}" placeholder="2.5" aria-label="ceiling height"> m</div>`)}
       ${cell('Windows face', I.facades, z.solar === false ? '<span class="hint">no windows</span>' : `<div class="days" style="flex-wrap:nowrap">${['N', 'E', 'S', 'W'].map(f => `<label><input type="checkbox" data-facade="${z.id}" value="${f}" ${fac.includes(f) ? 'checked' : ''}>${f}</label>`).join('')}</div>`, true)}
@@ -1856,6 +1862,7 @@ pages.settings = async () => {
       C.layout = JSON.parse($('#layout-json').value);
     } catch (e) { msg.textContent = 'Layout is not valid JSON'; return; }
     for (const z of C.layout.zones || []) {
+      if ((C.mapping?.zones?.[z.id]?.windows || []).length) z.windows = true;  // a window sensor: the room has windows
       const boxes = [...root.querySelectorAll(`[data-facade="${z.id}"]`)];
       if (boxes.length) z.facades = boxes.filter(b => b.checked).map(b => b.value);
       const al = root.querySelector(`[data-alias="${z.id}"]`);
