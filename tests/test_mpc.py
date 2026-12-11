@@ -246,6 +246,22 @@ def test_a_room_left_out_of_the_airing_keeps_its_heater():
             assert apart.share[u.id][k] < 1e-6
 
 
+def test_the_outdoor_unit_makes_no_more_than_its_datasheet_says():
+    """All rooms cold, each AC unit could make 3 or 4 kW: together no more than the outdoor unit's
+    4 kW at +7 °C, less at 2 °C outside."""
+    from climate_optimizer.model.thermal import capacity_factor
+
+    L = dataclasses.replace(default_layout(), outdoor_kw=4.0)
+    pr = problem(lambda h: 0.2, Ta=(16.0, 15.0, 16.0, 21.5, 16.0), layout=L)
+    assert pr.sys.params.plant["Qmax"] == 4.0
+    plan = mpc.solve(pr)
+    acs = [u.id for u in L.ac_units]
+    tot = np.sum([plan.heat[u] for u in acs], axis=0)
+    cap = 4.0 * float(capacity_factor(pr.sys.params, 2.0))
+    assert tot.max() <= cap + 1e-6
+    assert tot[:12].max() > cap - 0.3  # and it is asked for all of it, the rooms being cold
+
+
 def test_airing_that_cannot_fit_is_left_out():
     pr = problem(lambda h: 0.3)
     s = [ms(2026, 1, 14, 14), ms(2026, 1, 14, 15)]

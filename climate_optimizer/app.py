@@ -748,7 +748,7 @@ def history_cop(params, layout, g, mode: str = "heat") -> dict:
         share = np.maximum(share, f.sum(axis=(1, 2)))
         zi = layout.zone_index(u.zone)
         tin[:, j] = np.where(np.isfinite(g.T[:, zi]), g.T[:, zi], 21.0)
-    qd, P = outdoor_unit(params, q, tin, t_ok, share)
+    qd, P = outdoor_unit(params, q, tin, t_ok, share, layout.outdoor_kw)
     Q = np.abs(qd).sum(axis=1)
     with np.errstate(divide="ignore", invalid="ignore"):
         cop = np.where((Q > 0.05) & (P > 1e-6) & np.isfinite(tout), Q / P, np.nan)

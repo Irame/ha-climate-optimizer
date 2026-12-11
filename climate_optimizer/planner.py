@@ -19,7 +19,7 @@ from .config import Config
 from .dispatch import FanDispatcher
 from .inputs import blend_outdoor, fetch_events, fetch_forecast, fetch_prices
 from .model.dataset import build_grid, parse_rows, regrid_heat
-from .model.layout import Layout, Params, default_params
+from .model.layout import Layout, Params, default_params, outdoor_max_kw
 from .model.solar import irradiance
 from .model.thermal import DIST, build, estimate_hidden
 from .overrides import Overrides
@@ -114,6 +114,7 @@ def matching_params(params: Params | None, layout: Layout, offsets: dict[str, li
         if src and (("heat" in d and len(src.get("heat", [])) == len(d["heat"])) or ("kw" in d and "kw" in src)):
             base.units[u] = dict(src)
     base.plant.update(params.plant)
+    base.plant["Qmax"] = outdoor_max_kw(layout)  # the datasheet's, as given now: not learned
     if "base" not in params.plant:  # trained before the outdoor unit had a base, an extra and a limit
         base.plant["base"] = params.plant.get("standby", 0.03)
         base.plant.pop("kq", None)

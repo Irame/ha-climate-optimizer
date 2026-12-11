@@ -16,6 +16,7 @@ LEVEL_SHARES = (0.35, 1.0)  # an AC unit's lowest and top level, as shares of th
 # What an open window lets out (kW/K) in a room whose kind has none before training (a bath with a
 # heater, the hallway): half a usual room's, a bath's window being small
 SMALL_WINDOW_HW = 0.06
+DEFAULT_OUTDOOR_KW = 7.0  # the outdoor unit's most heat at +7 °C without its datasheet's
 
 
 @dataclass(frozen=True)
@@ -56,6 +57,7 @@ class Layout:
     links: tuple[tuple[str, str], ...]  # zones whose air exchanges heat directly
     units: tuple[Unit, ...]
     hub: str | None = None  # zone everything else is linked to, if any
+    outdoor_kw: float | None = None  # the outdoor unit's maximum heating capacity (datasheet, at +7 °C); None: 7 kW
 
     @property
     def zone_ids(self) -> list[str]:
@@ -78,13 +80,16 @@ class Layout:
 
     def to_dict(self) -> dict:
         given = ("area_m2", "height_m", "rated_kw")  # left out when not given: layouts without them stay as they were
-        return {
+        out = {
             "zones": [{**{k: v for k, v in z.__dict__.items() if k not in given or v is not None},
                        "facades": list(z.facades), "aliases": list(z.aliases)} for z in self.zones],
             "links": [list(lk) for lk in self.links],
             "units": [{k: v for k, v in u.__dict__.items() if k not in given or v is not None} for u in self.units],
             "hub": self.hub,
         }
+        if self.outdoor_kw is not None:
+            out["outdoor_kw"] = self.outdoor_kw
+        return out
 
     @staticmethod
     def from_dict(d: dict) -> Layout:
@@ -105,7 +110,14 @@ class Layout:
                 raise ValueError(f"unit {u.id} sits in unknown zone {u.zone}")
             if u.kind not in ("ac", "heater"):
                 raise ValueError(f"unit {u.id}: kind must be ac or heater")
-        return Layout(zones=zones, links=links, units=units, hub=d.get("hub"))
+        return Layout(zones=zones, links=links, units=units, hub=d.get("hub"),
+                      outdoor_kw=_size({**d, "id": "outdoor unit"}, "outdoor_kw", 1, 40))
+
+
+def outdoor_max_kw(layout: Layout) -> float:
+    """The most heat the outdoor unit makes for all AC units together at +7 °C: its datasheet's, else 7 kW.
+    Not learned: the recorded runs seldom ask for it all."""
+    return float(layout.outdoor_kw or DEFAULT_OUTDOOR_KW)
 
 
 def _size(d: dict, key: str, lo: float, hi: float) -> float | None:
@@ -213,7 +225,7 @@ def default_params(layout: Layout) -> Params:
         else:
             units[u.id] = {"kw": 2.0}
     # base: kW while the outdoor unit runs at all; kq: extra kW per kW² of total heat; Pmax: its electric limit
-    plant = {"Qmax": 7.0, "eta": 0.42, "standby": 0.03, "cap_slope": 0.02, "base": 0.25, "kq": 0.005, "Pmax": 3.0,
+    plant = {"Qmax": outdoor_max_kw(layout), "eta": 0.42, "standby": 0.03, "cap_slope": 0.02, "base": 0.25, "kq": 0.005, "Pmax": 3.0,
              "Estart": 0.02,  # kWh a start of the outdoor unit draws beyond its running
              "lag_out": 3.0, "lag_in": 1.0}  # minutes a unit blows little heat after coming on: with the outdoor unit, or joining it
     return Params(zones=zones, links=links, units=units, plant=plant)

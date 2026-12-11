@@ -629,3 +629,32 @@ def test_a_window_new_to_a_room_lets_heat_out():
     assert m.zones["bath"]["Hw"] == SMALL_WINDOW_HW and m.zones["bath"]["Ca"] == 0.3
     trained.zones["bath"]["Hw"] = 0.04  # learned with it: kept
     assert matching_params(trained, L).zones["bath"]["Hw"] == 0.04
+
+
+def test_the_outdoor_unit_capacity_from_its_datasheet():
+    """Given, the most heat the outdoor unit makes is its datasheet's, kept over a trained 7 kW, and the
+    units together get no more than that (less in the cold); not given, 7 kW."""
+    import dataclasses
+
+    from climate_optimizer.model.layout import Layout, default_layout, default_params
+    from climate_optimizer.model.thermal import capacity_factor, outdoor_unit
+    from climate_optimizer.planner import matching_params
+
+    L = dataclasses.replace(default_layout(), outdoor_kw=5.5)
+    d = L.to_dict()
+    assert d["outdoor_kw"] == 5.5 and Layout.from_dict(d).outdoor_kw == 5.5
+    assert "outdoor_kw" not in default_layout().to_dict()
+    with pytest.raises(ValueError):
+        Layout.from_dict({**d, "outdoor_kw": 80})
+    assert default_params(L).plant["Qmax"] == 5.5 and default_params(default_layout()).plant["Qmax"] == 7.0
+    trained = default_params(default_layout())
+    assert matching_params(trained, L).plant["Qmax"] == 5.5
+    p = default_params(L)
+    q = np.array([[3.0, 3.0, 4.0], [1.0, 1.0, 1.0]])
+    tout = np.array([-3.0, -3.0])
+    qd, _ = outdoor_unit(p, q, np.full(q.shape, 21.0), tout, np.ones(2), 5.5)
+    cap = 5.5 * float(capacity_factor(p, -3.0))
+    assert abs(qd[0].sum() - cap) < 1e-9 and np.allclose(qd[0] / q[0], qd[0, 0] / q[0, 0])
+    assert np.allclose(qd[1], q[1])  # under the limit: as asked
+    qd7, _ = outdoor_unit(p, q, np.full(q.shape, 21.0), tout, np.ones(2))
+    assert qd7[0].sum() > cap  # without it, as before

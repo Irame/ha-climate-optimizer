@@ -161,19 +161,27 @@ def plant_base(params: Params) -> float:
     return params.plant.get("base", params.plant.get("standby", 0.03))
 
 
-def outdoor_unit(params: Params, q, tin, tout, share):
+def outdoor_unit(params: Params, q, tin, tout, share, qmax: float | None = None):
     """What the shared outdoor unit makes of the heat the AC units ask for.
 
     Its electricity: a base while it runs at all, the heat over the
     efficiency, and an extra that grows with the square of the total, for
     the efficiency lost at high load (low load is dear by the base, high load
     by the extra, the middle is best). No more than Pmax: where the units ask
-    for more, each gets the same share less.
+    for more, each gets the same share less. The same with qmax given (the
+    datasheet's most heat at +7 °C, less in the cold as each unit's): no more
+    heat than that in all.
 
     q: (..., n) heat asked per unit (negative cooling); tin: (..., n); tout: (...);
     share: (...) of the step the outdoor unit runs. Returns (heat delivered, electricity kW).
     """
     q = np.asarray(q, dtype=float)
+    if qmax:
+        tot = q.sum(axis=-1)
+        cap = qmax * np.where(tot >= 0, capacity_factor(params, tout), 0.9)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            f = np.where(np.abs(tot) > cap, cap / np.abs(q).sum(axis=-1), 1.0)
+        q = q * np.clip(np.nan_to_num(f, nan=1.0), 0.0, 1.0)[..., None]
     lin = electric(params, q, tin, np.asarray(tout)[..., None]).sum(axis=-1)
     Q = np.abs(q).sum(axis=-1)
     base = plant_base(params) * np.asarray(share, dtype=float)

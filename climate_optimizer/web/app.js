@@ -1372,6 +1372,7 @@ pages.model = async () => {
       html += `<div class="card adv"><h3>Outdoor unit</h3><div class="two"><div>
         <div class="stats" style="grid-template-columns:repeat(auto-fill,minmax(120px,1fr))">
           <div class="stat"><div class="k">Base while running</div><div class="v">${num(pl.base ?? pl.standby, 2)} kW</div></div>
+          <div class="stat"><div class="k">Most heat</div><div class="v">${num(pl.Qmax ?? 7, 1)} kW</div><div class="s">${L.outdoor_kw ? 'at +7 °C, its datasheet’s' : 'at +7 °C, assumed: its datasheet’s goes in Settings, Outside &amp; power'}</div></div>
           <div class="stat"><div class="k">Electric limit</div><div class="v">${pl.Pmax ? num(pl.Pmax, 2) + ' kW' : '–'}</div><div class="s">${pc.hours_at_limit > 0.5 ? `reached for ${num(pc.hours_at_limit, 1)} h` : 'not reached yet: at least this'}</div></div>
           <div class="stat"><div class="k">Extra at high load</div><div class="v">${num((pl.kq || 0) * 1000, 1)} W/kW²</div></div>
           <div class="stat"><div class="k">Each start</div><div class="v">${num((pl.Estart || 0) * 1000, 0)} Wh</div><div class="s">${pc.starts_per_day !== undefined ? `${num(pc.starts_per_day, 1)} starts a day` : 'beyond running'}</div></div>
@@ -1718,6 +1719,7 @@ pages.settings = async () => {
       <label class="field adv">${lab('Longitude', 'For the sun’s path. Empty: Home Assistant’s.')}<input type="number" step="0.1" id="lon" value="${C.location?.lon ?? ''}"></label></div>`)}
     ${group('Power', `<div class="fields wide">
       ${field('Phase with the outdoor unit', 'mapping.phase', 'power', 'What the outdoor unit draws is learned from this phase: energy (kWh) or power (W). An energy meter is better where there is one: the power over each five minutes comes from the difference of its readings, which counts everything; a power sensor’s reports miss what happens between them.')}
+      <label class="field">${lab('Outdoor unit: most heat (kW)', 'The outdoor unit’s maximum heating capacity from its datasheet, at +7 °C outside (often given as min / nominal / max: the max). The plan never asks the AC units together for more, less as it gets colder outside, and the model reckons the heat they gave with it. Empty: 7 kW.')}<input type="number" step="0.1" min="1" max="40" id="outdoor-kw" value="${L.outdoor_kw ?? ''}" placeholder="datasheet"></label>
       ${multi('On that phase, metered on their own', 'mapping.phase_subtract', 'power', 'Loads on the same phase with a meter of their own (a plug): taken off it, so less of what is not the units is left.', true)}
       ${multi('Other phases', 'mapping.phases_other', 'power', 'For the whole household (tariffs compared) and to tell three-phase car charging, which is left out of the power fit.', true)}
       ${field('Car charger (optional)', 'mapping.car', 'power', 'What the car draws, left out of the power fit.', true)}</div>`)}
@@ -1873,6 +1875,8 @@ pages.settings = async () => {
         if (inp.value === '') delete z[k]; else z[k] = +inp.value;
       }
     }
+    const okw = $('#outdoor-kw')?.value ?? '';
+    if (okw === '') delete C.layout.outdoor_kw; else C.layout.outdoor_kw = +okw;
     for (const u of C.layout.units || []) {
       const inp = root.querySelector(`[data-rated="${u.id}"]`);
       if (!inp) continue;

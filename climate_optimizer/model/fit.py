@@ -76,7 +76,8 @@ def param_list(layout: Layout, params: Params) -> list[P]:
         m = RATED_MEASURED if u.rated_kw else 1.0
         for i in range(u.levels):
             out.append(P(("units", u.id, "heat", i), "log" if i == 0 else "inc", 0.5, 0.05, measured=m))
-    out += [P(("plant", "Qmax"), "log", 0.5), P(("plant", "eta"), "log", 0.15, measured=FIT["eta_measured"]),
+    # (the most heat it makes, Qmax, is the datasheet's or 7 kW: not learned, the runs seldom ask for it all)
+    out += [P(("plant", "eta"), "log", 0.15, measured=FIT["eta_measured"]),
             P(("plant", "cap_slope"), "lin", 0.02),
             # the outdoor unit: its base shows in the power at low load, its limit where the power stops rising
             P(("plant", "base"), "log", 0.8, 0.02, measured=0.5), P(("plant", "kq"), "log", 1.0, 1e-4),
@@ -351,7 +352,7 @@ def simulate_windows(layout: Layout, params: Params, grid: Grid, k0s: np.ndarray
                                 grid.hc[ks], grid.hs[ks], np.ones(nw)])
         wv = grid.open[ks] * (grid.tout[ks][:, None] - X[:, win_zone]) if win_zone else np.zeros((nw, 0))
         if ac_idx:
-            qd, pe = outdoor_unit(params, q[:, ac_idx], X[:, ac_zone], grid.tout[ks], running[ks])
+            qd, pe = outdoor_unit(params, q[:, ac_idx], X[:, ac_zone], grid.tout[ks], running[ks], layout.outdoor_kw)
             if starts:  # warming up: drawn for, not yet delivered
                 qd = qd * np.column_stack([start_lag_factor(params, starts[layout.units[i].id], ks) for i in ac_idx])
             q[:, ac_idx] = qd  # what the outdoor unit could deliver
@@ -514,7 +515,7 @@ def plant_curve(layout: Layout, params: Params, grid: Grid, pw: dict, n_points: 
     ac = [j for j, u in enumerate(layout.units) if u.kind == "ac"]
     if not ac:
         return None
-    qs = np.linspace(0.0, 10.0, 81)
+    qs = np.linspace(0.0, min(10.0, layout.outdoor_kw or 10.0), 81)
     one = np.zeros((len(qs), 1))
     one[:, 0] = qs
     _, p = outdoor_unit(params, one, np.full_like(one, 21.0), np.full(len(qs), 7.0), np.ones(len(qs)))
@@ -530,7 +531,7 @@ def plant_curve(layout: Layout, params: Params, grid: Grid, pw: dict, n_points: 
     share = np.max([grid.unit_running(layout.units[j].id) for j in ac], axis=0)
     heater = sum(grid.heater_kw.values()) > 0.05 if grid.heater_kw else np.zeros(grid.K, bool)
     room = grid.T[:, [layout.zone_index(layout.units[j].zone) for j in ac]]
-    qd, pel = outdoor_unit(params, q, np.nan_to_num(room, nan=21.0), grid.tout, share)
+    qd, pel = outdoor_unit(params, q, np.nan_to_num(room, nan=21.0), grid.tout, share, layout.outdoor_kw)
     at_limit = bool(params.plant.get("Pmax")) & (pel >= params.plant.get("Pmax", np.inf) - 1e-6) & (np.abs(qd).sum(1) < np.abs(q).sum(1) - 1e-6)
     sel = pw["ok"] & (share > 0.99) & ~heater & (q.min(axis=1) >= 0)
     idx = np.flatnonzero(sel)

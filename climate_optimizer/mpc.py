@@ -684,8 +684,8 @@ def solve_mode(pr: Problem, mode: str, fix_on: dict[str, np.ndarray] | None = No
             if not asked[k]:
                 i0 = int(np.searchsorted(starts, starts[k] - s.min_off_min, side="right"))
                 R.add([anyon[k]] + [ostop[i] for i in range(i0, k + 1)], [1.0] * (k + 2 - i0), hi=1.0)
-        if kq > 0:
-            edges = np.array(EXTRA_EDGES)
+        if kq > 0:  # in pieces up to the most the outdoor unit can make (1.2: its most in the mild)
+            edges = np.array(EXTRA_EDGES[:-1] + (max(EXTRA_EDGES[-1], float(np.ceil(1.2 * qmax))),))
             extra_slope = kq * (edges[1:] ** 2 - edges[:-1] ** 2) / np.diff(edges)  # kW of electricity per kW of heat
         for k in range(N):
             R.add([Q[j][k] for j in ac], [1.0] * len(ac), hi=float(cap[k]))
@@ -696,7 +696,7 @@ def solve_mode(pr: Problem, mode: str, fix_on: dict[str, np.ndarray] | None = No
                 cols.append(Q[j][k])
                 vals.append(float(info[j][3][k]))
             if extra_slope is not None:
-                seg = V.add(len(extra_slope), lb=0.0, ub=np.diff(EXTRA_EDGES), c=extra_slope * pr.price[k] * dts[k])
+                seg = V.add(len(extra_slope), lb=0.0, ub=np.diff(edges), c=extra_slope * pr.price[k] * dts[k])
                 extra_vars.append(seg)
                 R.add(list(seg) + [Q[j][k] for j in ac], [1.0] * len(seg) + [-1.0] * len(ac), lo=0.0, hi=0.0)
                 cols += list(seg)
