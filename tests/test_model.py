@@ -487,6 +487,35 @@ def test_defrosts_right_after_a_stop():
     assert b["count"] == 3 and b["after_stop"] == 2 and b["minutes"] == 8  # how long: the one in the run
 
 
+def test_defrosts_with_another_load_on_the_phase():
+    """As seen on 9.12. at 9:41 with the car charging: the phase fell from 4.5 to 2.8 kW, not to a
+    fraction, and the outdoor unit's thermometer warmed from -1 to 0 °C. Counted where it warmed; a
+    unit easing off by as much, with the thermometer still, is not; nor a fall to a fraction then."""
+    from climate_optimizer.model.defrost import detect, detect_after_stop, warmed
+
+    n = 200
+    t = np.arange(n) * 60_000.0
+    run = np.ones(n, bool)
+    kw = np.full(n, 4.5)
+    unit = np.full(n, -1.0)
+    unit[[5, 120]] = -2.0  # it reads something else now and then: live
+    kw[40:48] = [2.8, 2.9, 3.2, 3.4, 2.8, 3.0, 3.4, 3.8]  # a defrost with the car on
+    unit[41:47] = 0.0
+    kw[100:106] = 3.6  # easing off by as much: the thermometer stays put
+    kw[150:156] = 0.5  # to a fraction, the thermometer still: easing off far
+    ev = detect(t, kw, run, None, unit)
+    assert [(e["start"] // 60_000, e["minutes"], e["loaded"], e["warmed"]) for e in ev] == [(40, 8, True, True)]
+    assert [e["start"] // 60_000 for e in detect(t, kw, run)] == [150]  # without the thermometer: the fraction alone
+    assert warmed(np.full(n, -1.0), 40, 48) is None  # the same reading all along: it cannot say
+    assert warmed(None, 40, 48) is None
+    # after a stop, with the car on through it: the bump over the rest
+    kw2 = np.r_[np.full(40, 4.97), [2.74, 2.86, 3.13, 2.72], np.full(30, 2.73)]
+    run2 = np.r_[np.ones(40, bool), np.zeros(34, bool)]
+    t2 = np.arange(len(kw2)) * 60_000.0
+    st = detect_after_stop(t2, kw2, run2)
+    assert [(e["start"] // 60_000, e["rest_kw"]) for e in st] == [(40, 2.73)]
+
+
 def test_room_size_and_rated_capacity_set_where_training_starts():
     """A room's size gives its heat stores, a unit's rated capacity its top level; the priors keep
     nearer to them. A layout without them stays as it was."""

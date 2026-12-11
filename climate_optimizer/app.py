@@ -720,51 +720,71 @@ def _config_error(e: Exception) -> str:
                      x["msg"].removeprefix("Value error, ") for x in e.errors())
 
 
-def defrost_minutes(store, mapping: dict, meta: dict, layout, start: int, end: int):
-    """One-minute steps from start to end: minute starts (ms), the outdoor unit's phase (kW), some AC
-    unit heating (its proxy says so), the outside temperature (the weather's: no sun on it)."""
-    t = np.arange(int(start // MIN * MIN), int(end), MIN, dtype=float)
-    kw = np.full(len(t), np.nan)
-    if not len(t):
-        return t, kw, np.zeros(0, bool), kw
-    ph = mapping.get("phase")
-    if ph and (s := store.series(ph, int(t[0]), int(end))) is not None:
+def _minute_steps(store, eid: str | None, t: np.ndarray, end: int, scale: float = 1.0, fresh_min: float = 5) -> np.ndarray:
+    """A numeric sensor's minute means at the minute starts t, the last one before each if it is at
+    most fresh_min old; NaN where none."""
+    out = np.full(len(t), np.nan)
+    if eid and len(t) and (s := store.series(eid, int(t[0]), int(end))) is not None:
         st, sv = s
         i = np.searchsorted(st, t, side="right") - 1
-        ok = (i >= 0) & (t - st[np.clip(i, 0, None)] < 5 * MIN)
-        from .model.dataset import _unit_w
-        kw[ok] = sv[i[ok]] * _unit_w(meta, ph)
-    run = ac_running(store, mapping, layout, t, ("heating", "preheating", "defrosting"))
+        ok = (i >= 0) & (t - st[np.clip(i, 0, None)] < fresh_min * MIN)
+        out[ok] = sv[i[ok]] * scale
+    return out
+
+
+def defrost_minutes(store, mapping: dict, meta: dict, layout, start: int, end: int) -> dict:
+    """One-minute steps from start to end: "t" minute starts (ms), "kw" the outdoor unit's phase less
+    the plugs measured on it, "run" some AC unit heating (its proxy says so), "tout" the outside
+    temperature (the weather's: no sun on it), "unit_t" the outdoor unit's thermometer (NaN without)."""
+    from .model.dataset import ENERGY_UNITS, _unit_w, is_counter
+    t = np.arange(int(start // MIN * MIN), int(end), MIN, dtype=float)
+    ph = mapping.get("phase")
+    if ph and is_counter(meta, ph):  # a meter: what it counted each minute, as power
+        r = _minute_steps(store, ph, np.append(t, t[-1] + MIN) if len(t) else t, end + MIN,
+                          ENERGY_UNITS.get(str((meta.get(ph) or {}).get("unit") or "").lower(), 1.0))
+        kw = np.diff(r) * 60.0 if len(t) else r
+        kw[kw < 0] = np.nan  # the meter was reset
+    else:
+        kw = _minute_steps(store, ph, t, end, _unit_w(meta, ph) if ph else 1.0)
+    for e in mapping.get("phase_subtract") or []:  # a computer on a plug: not the outdoor unit
+        if e and e != ph:
+            kw = kw - np.nan_to_num(_minute_steps(store, e, t, end, _unit_w(meta, e)))
+    run = ac_running(store, mapping, layout, t, ("heating", "preheating", "defrosting")) if len(t) else np.zeros(0, bool)
     tout = np.full(len(t), np.nan)
     w = mapping.get("weather")
-    if w and (rows := store.rows(w, int(t[0]), int(end))):
+    if w and len(t) and (rows := store.rows(w, int(t[0]), int(end))):
         wt = np.array([float(r[0]) for r in rows])
         wv = np.array([float(r[2]) if len(r) > 2 and isinstance(r[2], (int, float)) else np.nan for r in rows])
         i = np.searchsorted(wt, t, side="right") - 1
         tout = np.where(i >= 0, wv[np.clip(i, 0, None)], np.nan)
-    return t, kw, run, tout
+    # whole degrees, written once a minute while it reads the same: a quarter of an hour old is still now
+    unit_t = _minute_steps(store, mapping.get("outdoor_unit"), t, end, fresh_min=15)
+    return {"t": t, "kw": kw, "run": run, "tout": tout, "unit_t": unit_t}
 
 
 def find_defrosts(s, start: int, end: int):
     """Defrosts from start to end, in runs and right after a stop (model/defrost.py), with the minutes
-    they were found in (t, run, tout); None for the events where no phase was recorded."""
+    they were found in (defrost_minutes); None for the events where no phase was recorded."""
     from .model.defrost import detect, detect_after_stop
     p = s.planner
     layout, _ = p.model()
-    t, kw, run, tout = defrost_minutes(s.store, p.mapping(), s.collector.meta, layout, int(start), int(end))
-    if not np.isfinite(kw).any():
-        return None, (t, run, tout)
+    m = defrost_minutes(s.store, p.mapping(), s.collector.meta, layout, int(start), int(end))
+    if not np.isfinite(m["kw"]).any():
+        return None, m
     st = s.cfgs.config.settings_obj()
-    ev = detect(t, kw, run, tout, drop=st.defrost_drop, max_len=int(st.defrost_max_min), min_pre_kw=st.defrost_min_kw)
+    t, kw, run, tout = m["t"], m["kw"], m["run"], m["tout"]
+    ev = detect(t, kw, run, tout, m["unit_t"], drop=st.defrost_drop, max_len=int(st.defrost_max_min), min_pre_kw=st.defrost_min_kw,
+                min_dip_kw=st.defrost_dip_kw, warm=st.defrost_warm_k)
     ev = sorted(ev + detect_after_stop(t, kw, run, tout, events=ev, min_pre_kw=st.defrost_min_kw), key=lambda e: e["start"])
-    return ev, (t, run, tout)
+    return ev, m
 
 
 def defrost_data(s, days: int) -> dict:
     """Defrosts found over the last days, and how often by outside temperature."""
     from .model.defrost import summary
     end = time.time() * 1000
-    ev, (t, run, tout) = find_defrosts(s, int(end - days * 864e5), int(end))
+    ev, m = find_defrosts(s, int(end - days * 864e5), int(end))
+    run, tout = m["run"], m["tout"]
     if ev is None:
         return {"days": days, "events": [], "bands": [], "error": "no phase recorded: set the outdoor unit's phase in Settings"}
     return {"days": days, "events": ev[-60:], "count": len(ev), "after_stop": sum(e["kind"] == "stop" for e in ev),

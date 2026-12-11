@@ -10,13 +10,18 @@ within a minute or two, a few minutes there, then back. Found here in one-minute
 - dropping below `drop` of that, and back above `recover` of it within `max_len` minutes
   (at least two: one low minute is the meter, or a unit changing level).
 
+With another load on the phase (a car charging, the oven) the phase does not fall to a fraction:
+it falls by the unit's part. A fall by `min_dip_kw` or more that comes back (to within a quarter
+of how deep it went, roughly) counts too, but only where the outdoor unit's own thermometer warmed
+by `warm` meanwhile: melting the coil warms the air at it, a unit easing off does not. Where that
+thermometer is live and stays put, a fall to a fraction is not counted either (a unit easing off
+far). Without one, or one that has not changed in the hour, the fraction alone decides as before.
+
 Right after the units stop, the outdoor unit often melts its coil once more before resting: the
 phase falls with the compressor, rises again to a few hundred watts for two or three minutes, and
-falls to rest (`detect_after_stop`). A unit still running after its proxy said off draws more than
-that, and another load on the phase does not fall back; neither is counted.
-
-Found only, not yet planned with: the Model page lists them, to be checked against what the unit
-was heard doing, before the plans count on them.
+falls to rest (`detect_after_stop`), all reckoned over the rest, so another load that stays on
+through it does not hide it. A unit still running after its proxy said off draws more than that,
+and a load that comes on as the units stop does not fall back; neither is counted.
 """
 
 from __future__ import annotations
@@ -26,9 +31,26 @@ import numpy as np
 MIN = 60_000
 
 
-def detect(t: np.ndarray, kw: np.ndarray, running: np.ndarray, tout: np.ndarray | None = None, *, pre_min: int = 10,
-           max_len: int = 20, drop: float = 0.45, recover: float = 0.75, min_pre_kw: float = 0.8) -> list[dict]:
-    """t: minute starts (ms, one a minute); kw: the phase's draw; running: some AC unit heating."""
+def warmed(unit_t, k: int, j: int, pre_min: int = 10, warm: float = 0.3, look: int = 60) -> bool | None:
+    """Did the outdoor unit's thermometer warm by `warm` from the minutes before k to the dip k..j?
+    None where it cannot say: none, nothing read, or the same reading for the hour around it
+    (stuck, or one that reads whole degrees and had no reason to change)."""
+    if unit_t is None:
+        return None
+    u = np.asarray(unit_t, float)
+    before, during = u[max(0, k - pre_min):k], u[k:j + 1]
+    wide = u[max(0, k - look):j + 10]
+    wide = wide[np.isfinite(wide)]
+    if not np.isfinite(before).any() or not np.isfinite(during).any() or len(wide) < 2 or np.ptp(wide) == 0:
+        return None
+    return bool(np.nanmax(during) - np.nanmedian(before) >= warm)
+
+
+def detect(t: np.ndarray, kw: np.ndarray, running: np.ndarray, tout: np.ndarray | None = None, unit_t: np.ndarray | None = None, *,
+           pre_min: int = 10, max_len: int = 20, drop: float = 0.45, recover: float = 0.75, min_pre_kw: float = 0.8,
+           min_dip_kw: float = 0.6, warm: float = 0.3) -> list[dict]:
+    """t: minute starts (ms, one a minute); kw: the phase's draw; running: some AC unit heating;
+    unit_t: the outdoor unit's thermometer (°C), where there is one."""
     kw = np.asarray(kw, float)
     run = np.asarray(running, bool)
     n = len(kw)
@@ -45,14 +67,24 @@ def detect(t: np.ndarray, kw: np.ndarray, running: np.ndarray, tout: np.ndarray 
         if k >= pre_min and run[k - pre_min:k + 1].all() and np.isfinite(kw[k]):
             before = kw[k - pre_min:k]
             pre = float(np.nanmedian(before)) if np.isfinite(before).any() else np.nan
-            if np.isfinite(pre) and pre >= min_pre_kw and kw[k] < drop * pre:
-                j = k
-                while j < n and j - k <= max_len and (not np.isfinite(kw[j]) or kw[j] < recover * pre):
+            share = np.isfinite(pre) and pre >= min_pre_kw and kw[k] < drop * pre
+            part = np.isfinite(pre) and pre >= min_pre_kw and not share and pre - kw[k] >= min_dip_kw
+            if share or part:
+                j, low = k, kw[k]
+                while j < n and j - k <= max_len:
+                    if np.isfinite(kw[j]):
+                        low = min(low, kw[j])
+                        if share and kw[j] >= recover * pre or part and pre - kw[j] <= 1.4 * (1 - recover) * (pre - low):
+                            break
                     j += 1
-                if 2 <= j - k <= max_len and j < n and run[k:j + 1].all():
-                    low = kw[k:j]
+                ok = 2 <= j - k <= max_len and j < n and run[k:j + 1].all()
+                if ok and part and np.nanmin(kw[k:j]) < drop * pre:
+                    ok = False  # falling on to a fraction: found from the minute it gets there, as without another load
+                w = warmed(unit_t, k, j, pre_min, warm) if ok else None
+                if ok and (w is not False if share else w is True):
+                    low_kw = float(np.nanmin(kw[k:j]))
                     out.append({"kind": "run", "start": int(t[k]), "end": int(t[j]), "minutes": int(j - k), "before_kw": round(pre, 3),
-                                "low_kw": round(float(np.nanmin(low)), 3),
+                                "low_kw": round(low_kw, 3), "loaded": bool(part), "warmed": w,
                                 "ran_min": int(k - since),  # since the run began, or the defrost before ended
                                 "tout": None if tout is None or not np.isfinite(tout[k]) else round(float(tout[k]), 1)})
                     since = j
@@ -64,15 +96,16 @@ def detect(t: np.ndarray, kw: np.ndarray, running: np.ndarray, tout: np.ndarray 
 
 def detect_after_stop(t: np.ndarray, kw: np.ndarray, running: np.ndarray, tout: np.ndarray | None = None, *,
                       events: list[dict] = (), pre_min: int = 10, min_pre_kw: float = 0.8, window: int = 6,
-                      rest_from: int = 8, rest_to: int = 16, min_kw: float = 0.2, above_rest: float = 0.15,
+                      rest_from: int = 8, rest_to: int = 16, above_rest: float = 0.1, min_peak: float = 0.25,
                       rise: float = 0.1, max_kw: float = 1.0, max_share: float = 0.6, back: float = 0.05) -> list[dict]:
     """Defrosts in the minutes after every AC unit stopped. A stop counts when the run before it drew at
-    least `min_pre_kw` (the median of its last `pre_min` minutes, the one the stop falls in left out).
-    What the proxies say after it is not asked: they often say heating a few minutes with nothing
-    drawn, and a unit that does start lifts the rest and so is not counted. Within the first `window` minutes the phase must
-    rise again by `rise` after falling, stay at least `min_kw` and `above_rest` over the rest (the
-    median of minutes `rest_from` to `rest_to`) for two minutes or more, peak below `max_kw` and below
-    `max_share` of the run, and be back within `back` of the rest by minute `rest_from`.
+    least `min_pre_kw` over the rest after it (the median of its last `pre_min` minutes, the one the
+    stop falls in left out; the rest: the median of minutes `rest_from` to `rest_to`). What the proxies
+    say after it is not asked: they often say heating a few minutes with nothing drawn, and a unit that
+    does start lifts the rest and so is not counted. Within the first `window` minutes the phase must
+    rise again by `rise` after falling, stay `above_rest` over the rest for two minutes or more, peak
+    at least `min_peak` over it but less than `max_kw` and `max_share` of the run, and be back within
+    `back` of the rest by minute `rest_from`.
     events: the defrosts found in the runs (detect), for how long the unit had run since the last."""
     kw = np.asarray(kw, float)
     run = np.asarray(running, bool)
@@ -89,13 +122,16 @@ def detect_after_stop(t: np.ndarray, kw: np.ndarray, running: np.ndarray, tout: 
         pre = float(np.nanmedian(before))
         w = kw[k:k + window]
         rest_w = kw[k + rest_from:k + rest_to]
-        if pre < min_pre_kw or not np.isfinite(w).all() or not np.isfinite(rest_w).any():
+        if not np.isfinite(w).all() or not np.isfinite(rest_w).any():
             continue
         rest = float(np.nanmedian(rest_w))
-        high = (w >= min_kw) & (w - rest >= above_rest)
+        if pre - rest < min_pre_kw:
+            continue
+        high = w - rest >= above_rest
         lows = np.minimum.accumulate(w)
         peak = int(np.argmax(w))
-        if (high.sum() < 2 or w[peak] > min(max_kw, max_share * pre) or peak == 0
+        over = w[peak] - rest
+        if (high.sum() < 2 or peak == 0 or over < min_peak or over > min(max_kw, max_share * (pre - rest))
                 or w[peak] - lows[peak - 1] < rise):
             continue
         after = kw[k + peak + 1:k + rest_from + 1]
@@ -108,7 +144,7 @@ def detect_after_stop(t: np.ndarray, kw: np.ndarray, running: np.ndarray, tout: 
             r0 -= 1
         last = max([e for e in ends if e <= t[k]] + [t[r0]])
         out.append({"kind": "stop", "start": int(t[k]), "end": int(t[j]), "minutes": int(j - k), "before_kw": round(pre, 3),
-                    "low_kw": round(float(lows[peak - 1]), 3), "peak_kw": round(float(w[peak]), 3),
+                    "low_kw": round(float(lows[peak - 1]), 3), "peak_kw": round(float(w[peak]), 3), "rest_kw": round(rest, 3),
                     "ran_min": int(round((t[k] - last) / MIN)),  # since the run began, or a defrost in it ended
                     "tout": None if tout is None or not np.isfinite(tout[k]) else round(float(tout[k]), 1)})
     return out

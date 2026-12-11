@@ -1063,7 +1063,8 @@ def test_defrosts_are_listed(client):
     import gzip as _gz
 
     diag = json.loads(_gz.decompress(client.get("/api/diagnostics?days=3").content))
-    assert set(diag["minutes"]) <= {client.svc.cfgs.config.mapping.get("phase")}
+    m = client.svc.cfgs.config.mapping
+    assert set(diag["minutes"]) <= {m.get("phase"), m.get("outdoor_unit")}
 
 
 def test_a_target_is_reached_in_the_plan_before_as_far_as_it_gets():

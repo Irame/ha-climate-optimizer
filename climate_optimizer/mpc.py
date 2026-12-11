@@ -104,6 +104,8 @@ class Settings:
     defrost_drop: float = 0.45  # the phase below this share of what it drew before
     defrost_max_min: float = 20.0  # and back within this long
     defrost_min_kw: float = 0.8  # having drawn at least this before
+    defrost_dip_kw: float = 0.6  # with another load on the phase: falling by this much, back within defrost_max_min...
+    defrost_warm_k: float = 0.3  # ...and the outdoor unit's thermometer warming by this meanwhile
 
     @staticmethod
     def from_dict(d: dict) -> Settings:
