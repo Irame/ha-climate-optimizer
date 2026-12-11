@@ -92,6 +92,28 @@ def test_preheats_before_the_expensive_evening():
     assert pc.seconds < 15
 
 
+def test_the_plan_says_how_efficient_the_outdoor_unit_runs():
+    """Where an AC unit runs, the plan's COP is its heat over what the outdoor unit draws for it
+    (the heater's electricity not in it); NaN where none runs. At a fixed heat the COP rises
+    with the outside temperature, and the heat drawn at is the model's own."""
+    from climate_optimizer.model.thermal import plant_base
+
+    pl = mpc.solve(problem(lambda h: 0.15 if h < 15 else 0.60 if h < 21 else 0.30))
+    acs = [u for u in pl.heat if u != "bath"]
+    q = np.sum([np.abs(pl.heat[u]) for u in acs], axis=0)
+    run = q > 0.05
+    assert run.any() and (~run).any()
+    assert np.isnan(pl.cop[~run]).all() and np.isfinite(pl.cop[run]).all()
+    P = default_params(default_layout())
+    sh = np.max([pl.share[u] for u in acs], axis=0)
+    assert (pl.cop[run] < q[run] / (plant_base(P) * sh[run] * 0.999)).all()  # the base at least is drawn while running
+    assert pl.to_dict()["cop"][int(np.flatnonzero(~run)[0])] is None
+    ref = mpc.reference_cop(P, "heat", np.array([-5.0, 0.0, 7.0, 12.0]), mpc.reference_heat(P))
+    assert (np.diff(ref) > 0).all() and 1.5 < ref[2] < 6
+    lv = sorted(v for u in P.units.values() for v in (u.get("heat") or []) if v > 0)
+    assert mpc.reference_heat(P) == max(0.5, round(float(np.median(lv)) * 2) / 2)
+
+
 def test_lockout_and_min_run():
     # the indoor units' minimum run as the outdoor unit's: the office itself has to keep running
     pr = problem(lambda h: 0.3, Ta=(19.0, 17.0, 19.0, 21.0, 19.0), settings=mpc.Settings(indoor_min_run_min=15.0))

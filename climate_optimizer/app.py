@@ -21,6 +21,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 
+from . import mpc
 from .collector import Collector, tracked_entities
 from .comfort import resolve
 from .config import DATA, ConfigStore
@@ -683,6 +684,10 @@ def history_data(s, hours: float) -> bytes:
             "phase": _r(g.phase, 3),
             "open": {z: _r(g.open[:, j], 2) for j, z in enumerate(layout.window_zones)},
         })
+        try:
+            out.update(history_cop(p.model()[1], layout, g, (p.state.plan.mode if p.state.plan else "heat")))
+        except Exception:  # the charts do without it
+            log.exception("COP for the history")
     ph = s.store.get("price_history") or {}
     out["prices"] = [[int(k), v[0], v[1]] for k, v in sorted(ph.items(), key=lambda x: int(x[0])) if int(k) >= start - 3.6e6]
     # what the plans predicted an hour ahead, against what came
@@ -709,6 +714,40 @@ def history_data(s, hours: float) -> bytes:
         log.exception("defrosts for the history")
         out["defrosts"] = []
     return _json(out).body
+
+
+def history_cop(params, layout, g, mode: str = "heat") -> dict:
+    """The outdoor unit's COP as the model has it, at each recorded step the AC units ran (their heat
+    at the levels they ran, over what that draws, its base and its loss at high load included; the current model's
+    efficiency, not a measurement), and at a middling heat throughout for comparison."""
+    from .model.thermal import level_heat, outdoor_unit
+    acs = [u for u in layout.units if u.kind == "ac" and u.id in g.ac_frac and u.id in params.units]
+    out: dict = {}
+    if not acs:
+        return out
+    K = len(g.t)
+    tout = np.asarray(g.tout, float)
+    t_ok = np.where(np.isfinite(tout), tout, 5.0)
+    q = np.zeros((K, len(acs)))
+    tin = np.full((K, len(acs)), 21.0)
+    share = np.zeros(K)
+    for j, u in enumerate(acs):
+        f = g.ac_frac[u.id]  # (K, heat | cool, level)
+        L = f.shape[2]
+        for lv in range(L):
+            q[:, j] += f[:, 0, lv] * level_heat(params, u.id, np.full(K, lv), 1, t_ok)
+            q[:, j] += f[:, 1, lv] * level_heat(params, u.id, np.full(K, lv), 2, t_ok)
+        share = np.maximum(share, f.sum(axis=(1, 2)))
+        zi = layout.zone_index(u.zone)
+        tin[:, j] = np.where(np.isfinite(g.T[:, zi]), g.T[:, zi], 21.0)
+    qd, P = outdoor_unit(params, q, tin, t_ok, share)
+    Q = np.abs(qd).sum(axis=1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        cop = np.where((Q > 0.05) & (P > 1e-6) & np.isfinite(tout), Q / P, np.nan)
+    qref = mpc.reference_heat(params)
+    out["cop"] = _r(cop, 2)
+    out["cop_ref"] = {"kw": qref, "cop": _r(mpc.reference_cop(params, mode, tout, qref), 2)}
+    return out
 
 
 def _config_error(e: Exception) -> str:

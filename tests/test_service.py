@@ -112,6 +112,19 @@ def test_history_marks_defrosts(client, monkeypatch):
     assert h["defrosts"] == [] and len(h["t"]) > 50
 
 
+def test_history_and_plan_carry_the_cop(client):
+    """The outdoor unit's COP as the model has it: in the history where the AC units ran, in the plan
+    where they are to run; and at one heat throughout for comparison, the same on both."""
+    client.post("/api/plan")
+    h = client.get("/api/history?hours=24").json()
+    assert len(h["cop"]) == len(h["t"]) and len(h["cop_ref"]["cop"]) == len(h["t"])
+    ran = [i for i, u in enumerate(zip(*[v["heat"] for v in h["units"].values()])) if sum(x or 0 for x in u) > 0.05]
+    assert ran and all(h["cop"][i] is not None and 0.5 < h["cop"][i] < 8 for i in ran)
+    d = client.get("/api/plan").json()
+    assert d["info"]["cop_ref"]["kw"] == h["cop_ref"]["kw"] > 0
+    assert len(d["plan"]["cop"]) == len(d["plan"]["t"]) - 1
+
+
 def test_history_shows_how_long_plans_took(client):
     client.post("/api/plan")
     took = client.get("/api/history?hours=24").json()["plan_took"]

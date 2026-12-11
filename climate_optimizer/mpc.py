@@ -49,7 +49,7 @@ except Exception:  # pragma: no cover - without it scipy's milp, from cold, to t
 
 from .comfort import ComfortFunction, Side
 from .model.layout import Layout, Params
-from .model.thermal import DIST, System, build, capacity_factor, carnot_cool, carnot_heat, level_heat, plant_base
+from .model.thermal import DIST, System, build, capacity_factor, carnot_cool, carnot_heat, level_heat, outdoor_unit, plant_base
 
 MIN = 60_000
 EXTRA_EDGES = (0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 12.0)  # kW of total heat: the high-load extra in pieces
@@ -200,6 +200,7 @@ class Plan:
     airing_cost: float | None = None  # what they add to the plan's cost (€), heating them back up included
     airing_share: np.ndarray | None = None  # per candidate, as solved (shares when relaxed)
     vent: np.ndarray | None = None  # (N,) share of each step the windows are open to cool
+    cop: np.ndarray | None = None  # (N,) the AC units' heat (cold) over what the outdoor unit draws for it; NaN where off
 
     def step_at(self, t_ms: float) -> int | None:
         if self.t[0] - 5 * MIN <= t_ms < self.t[0]:
@@ -224,6 +225,7 @@ class Plan:
             "airing": [[int(a), int(b)] for a, b in self.airing],
             "vent": None if self.vent is None else r(self.vent, 2),
             "airing_cost": None if self.airing_cost is None else round(self.airing_cost, 4),
+            "cop": None if self.cop is None else r(self.cop, 2),
         }
 
 
@@ -369,6 +371,24 @@ def unit_bounds(params: Params, u: UnitSpec, mode: str, tout: np.ndarray, dts: n
 def cop(params: Params, mode: str, tin: np.ndarray, tout: np.ndarray) -> np.ndarray:
     eta = params.plant["eta"]
     return eta * (carnot_heat(tin, tout) if mode == "heat" else carnot_cool(tin, tout))
+
+
+def reference_heat(params: Params) -> float:
+    """A usual heat for the outdoor unit (kW), where its efficiency is drawn for comparison: the median
+    of what the AC units make at their levels (at 7 °C), to the half kW. The model's alone, so the
+    same on every page and for every plan."""
+    q = [float(v) for u in params.units.values() for v in (u.get("heat") or []) if v and v > 0]
+    return max(0.5, round(float(np.median(q)) * 2) / 2) if q else 2.0
+
+
+def reference_cop(params: Params, mode: str, tout, qref: float, tin: float = 21.0) -> np.ndarray:
+    """The outdoor unit's COP making qref kW (of cold when cooling) at outside temperatures tout, as the
+    model has it: its base while running and its loss at high load included."""
+    tout = np.asarray(tout, float)
+    q = np.full(tout.shape + (1,), qref if mode == "heat" else -qref)
+    qd, P = outdoor_unit(params, q, np.full(q.shape, tin), tout, np.ones(tout.shape))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.where(np.isfinite(tout) & (P > 1e-9), np.abs(qd[..., 0]) / P, np.nan)
 
 
 def steady_store(params: Params, z: str, Ta: float, tout: float) -> float:
@@ -841,11 +861,15 @@ def solve_mode(pr: Problem, mode: str, fix_on: dict[str, np.ndarray] | None = No
         aired += [pr.airing.cand[i] for i in sorted(took)]
     heat = {u.id: sign[j] * x[Q[j]] * on[u.id] for j, u in enumerate(U)}
     electric = np.zeros(N)
+    ac_electric = np.zeros(N)
     energy = 0.0
     for j, (u, lo, hi, el) in enumerate(info):
         e = x[Q[j]] * el * on[u.id]
         electric += e
+        if j in ac:
+            ac_electric += e
         energy += float(np.sum(e * pr.price * dts))
+    cop_steps = None
     if ac:
         sb = plant_base(params) * np.max([share[U[j].id] for j in ac], axis=0)
         if extra_vars:
@@ -853,7 +877,11 @@ def solve_mode(pr: Problem, mode: str, fix_on: dict[str, np.ndarray] | None = No
         if ostart is not None:  # a start's energy, as power over its step
             sb = sb + params.plant.get("Estart", 0.0) * np.clip(x[ostart], 0.0, 1.0) / dts
         electric += sb
+        ac_electric += sb
         energy += float(np.sum(sb * pr.price * dts))
+        ac_heat = np.sum([np.abs(heat[U[j].id]) for j in ac], axis=0)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            cop_steps = np.where((ac_heat > 0.05) & (ac_electric > 1e-6), ac_heat / ac_electric, np.nan)
     starts_cost = float(sum(np.dot(x[ST[j]], V.c[ST[j][0]:ST[j][-1] + 1]) for j in range(nu)))
     if ac and ostart is not None:  # the outdoor unit's: its wear, and its warm-up as the electricity to make it up
         starts_cost += float(np.dot(np.clip(x[ostart], 0.0, 1.0), s.start_cost + lag_kwh * pr.price))
@@ -868,7 +896,7 @@ def solve_mode(pr: Problem, mode: str, fix_on: dict[str, np.ndarray] | None = No
               "total": energy + comfort_cost + starts_cost + term_cost},
         status=status, seconds=seconds, gap=getattr(res, "mip_gap", None),
         comfort_cost={z: float(np.dot(x[v], np.array(V.c)[v])) for z, v in seg_zone.items()},
-        airing=aired, airing_share=air_share, vent=np.clip(x[VENT], 0.0, 1.0) if len(VENT) else None,
+        airing=aired, airing_share=air_share, vent=np.clip(x[VENT], 0.0, 1.0) if len(VENT) else None, cop=cop_steps,
     )
     return plan, float(res.fun)
 

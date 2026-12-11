@@ -1132,6 +1132,10 @@ class Planner:
         info["forecast"] = {"t": inputs["forecast"]["t"].tolist(), "temp": inputs["forecast"]["temp"].tolist(),
                             "cloud": inputs["forecast"]["cloud"].tolist()}
         info["tout"] = pr.dist[:, DIST.index("tout")].round(2).tolist()
+        if any(u.kind == "ac" for u in pr.units):  # the outdoor unit's efficiency at a middling heat, for comparison
+            qref = mpc.reference_heat(pr.sys.params)
+            info["cop_ref"] = {"kw": qref, "cop": [None if not math.isfinite(v) else round(float(v), 2) for v in
+                                                   mpc.reference_cop(pr.sys.params, plan.mode, pr.dist[:, DIST.index("tout")], qref)]}
         info["sun"] = pr.dist[:, 1:5].sum(axis=1).round(3).tolist()
         info["prices"] = inputs["prices"]
         self.state = PlanState(plan=plan, created=now, error=None, info=info)

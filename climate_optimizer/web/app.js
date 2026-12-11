@@ -594,8 +594,29 @@ function drawTimeline(box, P, info, hist) {
   if (hist?.tout) op.line({ name: 'Outdoor', color: slot(0), t: hist.t, y: hist.tout });
   const mids = P.t.slice(0, -1).map((t, i) => (t + P.t[i + 1]) / 2);
   if (info.tout) op.line({ name: 'Outdoor (forecast)', legendKey: 'Outdoor', color: slot(0), t: mids, y: info.tout, dash: true, noLegend: true });
+  copPanel(g, hist, P, info, now);
   sunPanel(g, hist, info.ghi ? { t: mids, ghi: info.ghi, cloud: info.cloud } : null);
   g.panels.forEach(p => p.draw());
+}
+
+// The outdoor unit's efficiency as the model has it: where the AC units ran (recorded) or are to run
+// (the plan), their heat over what the outdoor unit draws for it; and at a middling heat throughout,
+// to see how it goes with the weather.
+function copPanel(g, hist, P, info, now) {
+  const ref = info?.cop_ref || hist?.cop_ref;
+  const has = a => (a || []).some(v => v !== null && v !== undefined);
+  if (!has(hist?.cop) && !has(P?.cop) && !has(ref?.cop) && !has(hist?.cop_ref?.cop)) return null;
+  const cp = g.add({ title: 'Heat pump efficiency (COP), as the model estimates it' + (P ? ': recorded, then planned' : ''), unit: '', height: 110, fmt: v => v.toFixed(1) });
+  const color = slot(2), muted = css('--muted');
+  const refName = `At ${num(ref?.kw, 1)} kW`;
+  if (hist?.t && has(hist.cop_ref?.cop)) cp.line({ name: refName, color: muted, t: hist.t, y: hist.cop_ref.cop, width: 1 });
+  if (P?.t && has(info?.cop_ref?.cop)) {
+    const mids = P.t.slice(0, -1).map((t, i) => (t + P.t[i + 1]) / 2);
+    cp.line({ name: refName + ' (forecast)', legendKey: refName, color: muted, t: mids, y: info.cop_ref.cop, width: 1, dash: true, noLegend: true });
+  }
+  if (hist?.t && has(hist.cop)) cp.line({ name: 'COP', color, t: hist.t.filter(t => t < now), y: hist.cop.filter((v, i) => hist.t[i] < now), step: true, width: 2 });
+  if (P?.cop && has(P.cop)) cp.line({ name: 'COP (plan)', legendKey: 'COP', color, t: P.t, y: [...P.cop, P.cop.at(-1)], step: true, dash: true, width: 2, noLegend: has(hist?.cop) });
+  return cp;
 }
 
 // What the units draw: the phase and the heaters' plugs as measured, then the plan; what it
@@ -706,6 +727,7 @@ pages.history = async (redraw) => {
   const pr = h.prices || [];
   if (pr.length) g.add({ title: 'Electricity price (ct/kWh)', unit: 'ct', height: 110, fmt: v => v.toFixed(0) }).line({ name: 'Price', color: slot(6), t: pr.map(p => p[0]), y: pr.map(p => p[2] * 100), step: true, tEnd: pr.at(-1)[1] });
   g.add({ title: 'Outdoor temperature (°C)', unit: '°C', height: 100 }).line({ name: 'Outdoor', color: slot(0), t: h.t, y: h.tout });
+  copPanel(g, h, null, null, h.end);
   sunPanel(g, h, null);
   g.panels.forEach(p => p.draw());
 
