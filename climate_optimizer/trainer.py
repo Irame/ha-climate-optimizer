@@ -164,6 +164,10 @@ class Trainer:
             self.error = str(e)
         finally:
             self.running = False
+        try:  # the frost on the outdoor unit, learned from the defrosts found (training or not)
+            await asyncio.to_thread(p.refit_frost)
+        except Exception:
+            log.exception("fitting the frost model failed")
 
     def shutdown(self) -> None:
         if self._pool is not None:

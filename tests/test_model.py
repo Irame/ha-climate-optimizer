@@ -516,6 +516,61 @@ def test_defrosts_with_another_load_on_the_phase():
     assert [(e["start"] // 60_000, e["rest_kw"]) for e in st] == [(40, 2.73)]
 
 
+def test_frost_grows_in_the_damp_cold_and_melts_in_the_warm():
+    """Frost grows only where the coil is below 0 °C, the faster the damper the air; off above 0 °C it
+    melts; where it reaches 1 the unit defrosts, and grows again from 0."""
+    from climate_optimizer.model import frost
+
+    p = dict(frost.DEFAULT)
+    e = lambda t, rh: frost.vapour(t, rh)
+    assert frost.growth(6.0, e(6.0, 0.9), p["coil_dk"]) == 0  # the coil above freezing
+    assert frost.growth(2.0, e(2.0, 0.95), 5.0) > frost.growth(2.0, e(2.0, 0.7), 5.0) > 0
+    assert frost.vapour(10.0, 85) == pytest.approx(frost.vapour(10.0, 0.85))  # % or a share
+    assert frost.vapour(10.0, np.nan) == pytest.approx(0.85 * frost.esat_water(10.0))  # none known: usual
+    m = frost.running_minutes_to_defrost(p, 2.0)
+    assert 30 < m < 90 and frost.running_minutes_to_defrost(p, 8.0) is None
+    # an hour of 15-minute steps running at 2 °C from clear: one defrost, where it reaches 1
+    level, hits = frost.run_on(p, 0.0, np.ones(8), np.full(8, 2.0), e(np.full(8, 2.0), 0.85), 15.0, defrost_min=8.0)
+    (k, f), *_ = hits
+    assert k * 15 + f * 15 == pytest.approx(m, abs=0.01) and level[k] < 0.2
+    # off at 5 °C: what there was melts away; at -3 °C it stays
+    off, _ = frost.run_on(p, 0.6, np.zeros(4), np.full(4, 5.0), e(np.full(4, 5.0), 0.85), 15.0)
+    cold, _ = frost.run_on(p, 0.6, np.zeros(4), np.full(4, -3.0), e(np.full(4, -3.0), 0.85), 15.0)
+    assert off[-1] == 0 and cold[-1] == pytest.approx(0.6)
+
+
+def test_the_frost_model_is_learned_from_the_defrosts_found():
+    """Defrosts that came after so much frost as some coil and rate say are found again from their
+    times alone; with too few found, the usual values."""
+    from climate_optimizer.model import frost
+
+    true = {**frost.DEFAULT, "coil_dk": 7.0, "rate": 0.02, "melt": 0.01}
+    rng = np.random.default_rng(3)
+    n = 14 * 1440
+    minute = np.arange(n)
+    tout = 2.0 + 4.0 * np.sin(minute / 1440 * 2 * np.pi) + rng.normal(0, 0.3, n)
+    running = ((minute % 1440) < 600) | ((minute % 1440) > 1200)  # nights and mornings
+    e_air = frost.vapour(tout, 0.8 + 0.1 * np.sin(minute / 700))
+    g = true["rate"] * frost.growth(tout, e_air, true["coil_dk"])
+    F, events = 0.0, []
+    for k in range(n):
+        if running[k]:
+            F += g[k]
+            if F >= 1.0:
+                events.append(k)
+                F = 0.0
+        else:
+            F = max(0.0, F - true["melt"] * max(tout[k], 0.0))
+    assert len(events) > 40
+    p = frost.fit(running, tout, e_air, events)
+    assert p["fitted"] and p["coil_dk"] == pytest.approx(7.0, abs=1.0) and p["rate"] == pytest.approx(0.02, rel=0.25)
+    assert frost.fit(running, tout, e_air, events[:3])["fitted"] is False
+    # where the phase was not read by the minute, nothing is scored, and the frost starts again from 0
+    known = np.ones(n, bool)
+    known[: n // 2] = False
+    assert frost.fit(running, tout, e_air, events, known=known)["events"] < len(events) // 2 + 2
+
+
 def test_room_size_and_rated_capacity_set_where_training_starts():
     """A room's size gives its heat stores, a unit's rated capacity its top level; the priors keep
     nearer to them. A layout without them stays as it was."""

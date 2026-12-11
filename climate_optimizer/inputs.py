@@ -154,8 +154,9 @@ async def fetch_prices(ha: HomeAssistant, cfg, states: dict, now_ms: float, tz=N
 
 
 def parse_forecast(items: list[dict]) -> dict:
-    """{"t": ms, "temp": °C, "cloud": 0..1} arrays from weather.get_forecasts."""
-    t, temp, cloud = [], [], []
+    """{"t": ms, "temp": °C, "cloud": 0..1, "rh": relative humidity 0..1 (NaN where not given)} arrays
+    from weather.get_forecasts."""
+    t, temp, cloud, rh = [], [], [], []
     for f in items or []:
         ts = _ms(f.get("datetime"))
         tp = f.get("temperature")
@@ -166,8 +167,11 @@ def parse_forecast(items: list[dict]) -> dict:
         t.append(ts)
         temp.append(float(tp))
         cloud.append(min(1.0, max(0.0, c)))
+        h = f.get("humidity")
+        rh.append(min(1.0, max(0.0, float(h) / 100.0)) if isinstance(h, (int, float)) else np.nan)
     order = np.argsort(t)
-    return {"t": np.array(t)[order], "temp": np.array(temp)[order], "cloud": np.array(cloud)[order]}
+    return {"t": np.array(t)[order], "temp": np.array(temp)[order], "cloud": np.array(cloud)[order],
+            "rh": np.array(rh, dtype=float)[order]}
 
 
 async def fetch_forecast(ha: HomeAssistant, weather: str) -> dict:

@@ -33,6 +33,7 @@ async function api(path, opts = {}) {
 // which entities fit a field: its domains, and the ones that most likely are meant listed first
 const KINDS = {
   temp: { domains: ['sensor'], likely: e => e.device_class === 'temperature' || /°/.test(e.unit || '') },
+  humidity: { domains: ['sensor'], likely: e => e.device_class === 'humidity' || e.unit === '%' },
   // an energy meter (kWh) or a power sensor (W): the meter first, its readings give the more exact power
   power: { domains: ['sensor'], groups: [['Energy meters (kWh), the more exact', e => isEnergy(e)],
     ['Power sensors (W)', e => e.device_class === 'power' || /^[kM]?W$/.test(e.unit || '')]] },
@@ -391,11 +392,39 @@ function awayDialog(cur) {
 }
 
 // the defrosts found in the recorded time, shaded behind every chart, and named in the first one's legend
-function markDefrosts(g, panel, hist) {
+function markDefrosts(g, panel, hist, info) {
   const ev = (hist?.defrosts || []).filter(([a, b]) => b > g.x0 && a < g.now);
-  if (!ev.length) return;
-  g.mark(ev.map(([t0, t1, kind]) => ({ t0, t1, cls: 'defrost', label: kind === 'stop' ? 'defrosting after the units stopped' : 'outdoor unit defrosting' })));
-  panel.legendItem('Defrosting', css('--defrost-key'));
+  if (ev.length) {
+    g.mark(ev.map(([t0, t1, kind]) => ({ t0, t1, cls: 'defrost', label: kind === 'stop' ? 'defrosting after the units stopped' : 'outdoor unit defrosting' })));
+    panel.legendItem('Defrosting', css('--defrost-key'));
+  }
+  // and those to come, as the frost on the outdoor unit grows with the plan
+  const ex = (info?.frost?.defrosts || []).filter(([a, b]) => b > g.now && a < g.x1);
+  if (ex.length) {
+    g.mark(ex.map(([t0, t1]) => ({ t0: Math.max(t0, g.now), t1, cls: 'defrost expected', label: 'defrost expected: the frost on the outdoor unit as the plan grows it' })));
+    panel.legendItem('Defrost expected', css('--defrost-key'));
+  }
+}
+
+// The frost on the outdoor unit's coil, as the frost model has it (model/frost.py): grown while it
+// heats, melted while it is off above 0 °C, cleared at each defrost found; then as the plan grows it.
+function frostPanel(g, hist, info, now) {
+  const fr = info?.frost, hf = hist?.frost;
+  if (!fr && !hf?.t?.length) return null;
+  const fp = g.add({ title: 'Frost on the outdoor unit (%, estimated): at 100 % it defrosts', unit: '%', height: 90, yMin: 0, yMax: 100, fmt: v => v.toFixed(0) });
+  const color = slot(6);
+  if (hf?.t?.length) {
+    const t = [], y = [];
+    hf.t.forEach((x, i) => { if (x <= now) { t.push(x); y.push(hf.level[i] === null ? null : hf.level[i] * 100); } });
+    fp.line({ name: 'Frost', color, t, y, width: 1.5 });
+  }
+  if (fr?.t?.length) {
+    const pts = fr.t.map((x, i) => [x, fr.level[i] * 100]);
+    for (const [a, b] of fr.defrosts || []) pts.push([a, 100], [a + 1, 0], [b, 0]);
+    pts.sort((p, q) => p[0] - q[0]);
+    fp.line({ name: 'Frost (plan)', legendKey: 'Frost', color, t: pts.map(p => p[0]), y: pts.map(p => p[1]), dash: true, width: 1.5, noLegend: !!hf?.t?.length });
+  }
+  return fp;
 }
 
 // the outdoor unit's defrosts, as found in its phase's draw: to be checked before the plans count on them
@@ -411,6 +440,13 @@ function drawDefrost(d) {
   const inRun = d.count - (d.after_stop || 0);
   const loaded = (d.events || []).filter(e => e.loaded).length;
   html += `<p class="hint adv" style="margin-top:0">In the last ${d.days} days, ${inRun} times with an AC unit heating (${num(d.running_h, 0)} h in all) the outdoor unit's phase dropped to a fraction for a few minutes and came back${loaded ? ` (of the last ${(d.events || []).length}, ${loaded} with another load on the phase: it fell by the unit's part, and the outdoor unit's thermometer warmed with it)` : ''}; ${d.after_stop || 0} times, right after the units stopped, it rose again to a few hundred watts for two or three minutes before resting. Both most likely defrosting. Check the times against when you heard the unit go quiet and hiss, or saw steam over it.</p>`;
+  const fr = d.frost;
+  if (fr) {
+    const every = (fr.every || []).filter(([, m]) => m);
+    const fitted = fr.fitted ? `Learned from ${fr.events} defrosts found` : `Too few defrosts found yet to learn from (${fr.events}), so usual values`;
+    html += `<p style="margin-top:0">${fitted}: running, the outdoor unit defrosts ${every.length ? every.map(([x, m]) => `after about ${m} min at ${num(x, 0)} °C`).join(', ') : 'hardly at all'} outside (at ${Math.round(fr.rh * 100)} % humidity, the usual while it ran), and above about ${num(fr.coil_dk, 0)} °C not at all.${fr.rms_log ? ` The defrosts found came within about ±${Math.round((Math.exp(fr.rms_log) - 1) * 100)} % of the frost model's time.` : ''} The overview shows the frost on the unit as the plan grows it, and the defrosts to be expected.</p>
+      <p class="hint adv" style="margin-top:0">The frost model: while the unit heats, its coil runs ${num(fr.coil_dk, 0)} K colder than the air; below 0 °C the water in the air freezes on it, the faster the damper the air (humidity from the weather, or a hygrometer outside in Settings → Outside &amp; power). Off and above 0 °C, it melts. Each defrost found clears it; it is learned anew with the model every night.</p>`;
+  }
   if (bands.length) {
     html += `<div class="table-wrap adv"><table><tr><th>Outside (weather)</th><th class="num">Running</th><th class="num">Found</th><th class="num">After a stop</th><th class="num">Per running hour</th><th class="num">Lasting</th><th class="num">After a run of</th></tr>`;
     for (const b of bands) html += `<tr><td>${num(b.from, 0)} to ${num(b.to, 0)} °C</td><td class="num">${num(b.running_h, 0)} h</td><td class="num">${b.count}</td><td class="num">${b.after_stop || '–'}</td>
@@ -540,7 +576,7 @@ function drawTimeline(box, P, info, hist) {
   const zones = S.config.layout.zones.filter(z => S.zoneSel === 'all' || z.id === S.zoneSel);
   // temperatures
   const tp = g.add({ title: 'Room temperature (°C): measured, then planned', unit: '°C', height: 220 });
-  markDefrosts(g, tp, hist);
+  markDefrosts(g, tp, hist, info);
   if (S.zoneSel !== 'all') {
     const b = comfortBand(P, info, S.zoneSel);
     if (b) tp.band({ ...b, color: zoneColor(S.zoneSel), opacity: 0.14 });
@@ -595,6 +631,7 @@ function drawTimeline(box, P, info, hist) {
   const mids = P.t.slice(0, -1).map((t, i) => (t + P.t[i + 1]) / 2);
   if (info.tout) op.line({ name: 'Outdoor (forecast)', legendKey: 'Outdoor', color: slot(0), t: mids, y: info.tout, dash: true, noLegend: true });
   copPanel(g, hist, P, info, now);
+  frostPanel(g, hist, info, now);
   sunPanel(g, hist, info.ghi ? { t: mids, ghi: info.ghi, cloud: info.cloud } : null);
   g.panels.forEach(p => p.draw());
 }
@@ -728,6 +765,7 @@ pages.history = async (redraw) => {
   if (pr.length) g.add({ title: 'Electricity price (ct/kWh)', unit: 'ct', height: 110, fmt: v => v.toFixed(0) }).line({ name: 'Price', color: slot(6), t: pr.map(p => p[0]), y: pr.map(p => p[2] * 100), step: true, tEnd: pr.at(-1)[1] });
   g.add({ title: 'Outdoor temperature (°C)', unit: '°C', height: 100 }).line({ name: 'Outdoor', color: slot(0), t: h.t, y: h.tout });
   copPanel(g, h, null, null, h.end);
+  frostPanel(g, h, null, h.end);
   sunPanel(g, h, null);
   g.panels.forEach(p => p.draw());
 
@@ -1668,7 +1706,8 @@ pages.settings = async () => {
     ${group('Outside', `<div class="fields wide">
       ${field('Outdoor thermometer', 'mapping.outdoor', 'temp', 'Best one in the shade: one in the sun reads high in the afternoon (on a south balcony up to 5 K), and the model takes that for warm weather. Without one, the weather entity’s temperature is used.')}
       ${field('Outdoor unit’s thermometer', 'mapping.outdoor_unit', 'temp', 'The outdoor unit’s own, if Home Assistant has it: it reports only while the unit runs. Then, once the unit has run a few minutes, its reading is the outside temperature (less what its own air adds, learned against the thermometer above in the dark); otherwise the thermometer above, less what the sun adds to it (learned where both read in daylight). Learned at each training; until there is enough of both, the thermometer above as it is.', true)}
-      ${field('Weather (forecast)', 'mapping.weather', 'weather', 'For the hours ahead: the outdoor temperature and the clouds, from which the sun on each side of the apartment is reckoned.')}
+      ${field('Outdoor hygrometer (optional)', 'mapping.outdoor_humidity', 'humidity', 'The relative humidity read with the outdoor thermometer above (the same device): how much frost grows on the outdoor unit. Without one, the weather’s humidity.', true)}
+      ${field('Weather (forecast)', 'mapping.weather', 'weather', 'For the hours ahead: the outdoor temperature and the clouds, from which the sun on each side of the apartment is reckoned, and the humidity, for the frost on the outdoor unit.')}
       <label class="field adv">${lab('Latitude', 'For the sun’s path. Empty: Home Assistant’s.')}<input type="number" step="0.1" id="lat" value="${C.location?.lat ?? ''}"></label>
       <label class="field adv">${lab('Longitude', 'For the sun’s path. Empty: Home Assistant’s.')}<input type="number" step="0.1" id="lon" value="${C.location?.lon ?? ''}"></label></div>`)}
     ${group('Power', `<div class="fields wide">

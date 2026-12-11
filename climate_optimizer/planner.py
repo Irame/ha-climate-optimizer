@@ -284,6 +284,60 @@ class Planner:
             m["outdoor_fit"] = of  # as the last training learned it from all its days
         return m
 
+    def frost_params(self) -> dict:
+        """The frost model as last fitted on the defrosts found (model/frost.py), else its defaults."""
+        from .model import frost
+        return (self.store.get("frost_fit") or {}).get("params") or dict(frost.DEFAULT)
+
+    def refit_frost(self, now_ms: float | None = None) -> dict | None:
+        """Fit the frost model on the defrosts found over the days kept (two months at most); blocks
+        a second or so: from a thread. None without a phase."""
+        from . import defrosts
+        now = now_ms or time.time() * 1000
+        layout, _ = self.model()
+        p = defrosts.fit(self.store, self.mapping(), self.collector.meta, layout, self.cfg.settings_obj(),
+                         int(now - min(self.cfg.history_days, 60) * 864e5), int(now))
+        if p is not None:
+            self.store.put("frost_fit", {"params": p, "at": int(now)})
+            log.info("frost model: %s defrosts, coil %.0f K below the air, %s", p["events"], p["coil_dk"],
+                     "fitted" if p["fitted"] else "too few defrosts found yet: the defaults")
+        return p
+
+    def frost_forecast(self, plan, pr, inputs: dict, now: float) -> dict | None:
+        """The frost on the outdoor unit now (grown and melted since a day and a half ago, cleared at each
+        defrost found) and as the plan grows it on: where it reaches 1, a defrost is to be expected.
+        None when not heating, without AC units or without a phase to find the defrosts in."""
+        from . import defrosts
+        from .model import frost
+        acs = [u.id for u in pr.units if u.kind == "ac"]
+        if plan.mode != "heat" or not acs or not self.cfg.mapping.get("phase"):
+            return None
+        p = self.frost_params()
+        layout, _ = self.model()
+        r = defrosts.replayed(self.store, self.mapping(), self.collector.meta, layout, self.cfg.settings_obj(), p,
+                              int(now - 36 * 3.6e6), int(now))
+        if r is None:
+            return None
+        m, F, ev = r
+        f_now = float(F[-1]) if len(F) else 0.0
+        e_seen = m["e_air"][np.isfinite(m["e_air"])]
+        t = np.asarray(plan.t, float)
+        mids = (t[:-1] + t[1:]) / 2
+        tout = pr.dist[:, DIST.index("tout")]
+        fc = inputs.get("forecast") or {}
+        e = np.full(len(mids), np.nan)
+        if len(fc.get("t", [])) and np.isfinite(fc.get("rh", [np.nan])).any():
+            ok = np.isfinite(fc["rh"])
+            e = np.interp(mids, fc["t"][ok], frost.vapour(fc["temp"][ok], fc["rh"][ok]))
+        e = np.where(np.isfinite(e), e, e_seen[-1] if len(e_seen) else frost.vapour(tout, np.nan))
+        share = np.max([plan.share[u] for u in acs], axis=0)
+        dmin = float(p.get("defrost_min", 8.0))
+        level, hits = frost.run_on(p, f_now, share, tout, e, np.diff(t) / MIN, dmin)
+        last = max((x["end"] for x in ev), default=None)
+        return {"now": round(f_now, 3), "t": [int(x) for x in t], "level": [round(f_now, 3)] + [round(float(x), 3) for x in level],
+                "defrosts": [[int(t[k] + f * (t[k + 1] - t[k])), int(t[k] + f * (t[k + 1] - t[k]) + dmin * MIN)] for k, f in hits],
+                "last_found": last, "fitted": bool(p.get("fitted")), "events": int(p.get("events") or 0)}
+
     def outdoor_now(self, now_ms: float, cloud: float | None = None) -> float:
         """The outside temperature now (model/outdoor.py): the outdoor unit's thermometer while it
         has run a while, else the other, less what the sun adds to it."""
@@ -367,7 +421,7 @@ class Planner:
             cut = now_ms - self.cfg.history_days * 864e5
             self.store.put("price_history", {str(k): v for k, v in sorted(hist.items()) if k >= cut})
         weather = cfg.mapping.get("weather")
-        out["forecast"] = {"t": np.array([]), "temp": np.array([]), "cloud": np.array([])}
+        out["forecast"] = {"t": np.array([]), "temp": np.array([]), "cloud": np.array([]), "rh": np.array([])}
         if weather:
             try:
                 out["forecast"] = await fetch_forecast(self.ha, weather)
@@ -1131,6 +1185,11 @@ class Planner:
             return
         info["forecast"] = {"t": inputs["forecast"]["t"].tolist(), "temp": inputs["forecast"]["temp"].tolist(),
                             "cloud": inputs["forecast"]["cloud"].tolist()}
+        try:  # when the outdoor unit will defrost, as the frost on it grows with the plan
+            info["frost"] = await asyncio.to_thread(self.frost_forecast, plan, pr, inputs, now)
+        except Exception:
+            log.exception("frost forecast")
+            info["frost"] = None
         info["tout"] = pr.dist[:, DIST.index("tout")].round(2).tolist()
         if any(u.kind == "ac" for u in pr.units):  # the outdoor unit's efficiency at a middling heat, for comparison
             qref = mpc.reference_heat(pr.sys.params)

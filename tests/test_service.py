@@ -125,6 +125,29 @@ def test_history_and_plan_carry_the_cop(client):
     assert len(d["plan"]["cop"]) == len(d["plan"]["t"]) - 1
 
 
+def test_humidity_kept_and_the_frost_foretold(client):
+    """The weather's humidity is kept with its rows and read from its forecast; the plan carries the
+    frost on the outdoor unit now and as it grows, the history the frost as it was, and the Model
+    page the frost model."""
+    from climate_optimizer.collector import row_for
+    from climate_optimizer.inputs import parse_forecast
+
+    assert row_for("weather.x", 5, "rainy", {"temperature": 3.0, "cloud_coverage": 90, "humidity": 93})[4] == 93
+    fc = parse_forecast([{"datetime": "2026-12-11T10:00:00+00:00", "temperature": 2.0, "humidity": 90},
+                         {"datetime": "2026-12-11T11:00:00+00:00", "temperature": 2.5}])
+    assert fc["rh"][0] == pytest.approx(0.9) and np.isnan(fc["rh"][1])
+    client.post("/api/plan")
+    d = client.get("/api/plan").json()
+    fr = d["info"]["frost"]
+    if d["plan"]["mode"] == "heat":
+        assert len(fr["level"]) == len(d["plan"]["t"]) and 0 <= fr["now"] and fr["t"] == d["plan"]["t"]
+        assert all(b > a for a, b in fr["defrosts"])
+    h = client.get("/api/history?hours=12").json()
+    assert len(h["frost"]["t"]) == len(h["frost"]["level"]) > 100
+    df = client.get("/api/defrost?days=3").json()["frost"]
+    assert {"coil_dk", "rate", "melt", "every", "rh", "fitted"} <= set(df)
+
+
 def test_history_shows_how_long_plans_took(client):
     client.post("/api/plan")
     took = client.get("/api/history?hours=24").json()["plan_took"]

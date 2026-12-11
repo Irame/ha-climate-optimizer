@@ -103,8 +103,14 @@ class World:
     def forecast(self) -> list[dict]:
         h0 = self.t // HOUR * HOUR
         return [{"datetime": _iso(h0 + i * HOUR), "temperature": round(self.tout_at(h0 + i * HOUR) + 0.3 * math.sin(i / 5), 1),
-                 "cloud_coverage": int(self.cloud * 100), "condition": "cloudy" if self.cloud > 0.7 else "partlycloudy"}
+                 "cloud_coverage": int(self.cloud * 100), "condition": "cloudy" if self.cloud > 0.7 else "partlycloudy",
+                 "humidity": self.humidity_at(h0 + i * HOUR)}
                 for i in range(48)]
+
+    def humidity_at(self, t: float) -> int:
+        """Damp at night, drier in the afternoon (%)."""
+        d = datetime.fromtimestamp(t / 1000, self.tz)
+        return round(82 - 10 * math.cos((d.hour + d.minute / 60 - 15) / 24 * 2 * math.pi) + 5 * self.cloud)
 
     # ---- the apartment ----
     def request(self, uid: str) -> dict:
@@ -245,7 +251,7 @@ class World:
         add("sensor.phase_l2_leistung", round((pel + 0.1) * 1000 + 15 * self.R.normal()), unit_of_measurement="W", device_class="power", friendly_name="Phase L2 Leistung")
         add("sensor.phase_l3_leistung", round(120 + 30 * self.R.normal()), unit_of_measurement="W", device_class="power", friendly_name="Phase L3 Leistung")
         add("weather.forecast_home", "cloudy" if self.cloud > 0.7 else "partlycloudy", temperature=round(self.tout_at(self.t), 1),
-            cloud_coverage=int(self.cloud * 100), friendly_name="Forecast Home")
+            cloud_coverage=int(self.cloud * 100), humidity=self.humidity_at(self.t), friendly_name="Forecast Home")
         add("sensor.zuhause_strompreis", self.price_at(self.t), unit_of_measurement="EUR/kWh", friendly_name="Zuhause Strompreis")
         add("calendar.klima", "off", friendly_name="Klima")
         for eid, (st_, at_) in self.extra.items():

@@ -24,7 +24,7 @@ def tracked_entities(mapping: dict, extra: list[str] = ()) -> list[str]:
         out += z.get("windows") or []
     for u in (mapping.get("units") or {}).values():
         out += [u.get("source"), u.get("proxy"), u.get("power")]
-    out += [mapping.get(k) for k in ("outdoor", "outdoor_unit", "weather", "phase", "car", "price")]
+    out += [mapping.get(k) for k in ("outdoor", "outdoor_humidity", "outdoor_unit", "weather", "phase", "car", "price")]
     out += mapping.get("phases_other") or []
     out += mapping.get("phase_subtract") or []
     out += list(extra)
@@ -74,7 +74,7 @@ def row_for(eid: str, t: int, state: str, attrs: dict) -> list:
         return [t, state, attrs.get("temperature"), attrs.get("current_temperature"), attrs.get("hvac_action"), attrs.get("fan_mode"),
                 attrs.get("source_fan_mode")]
     if k == "weather":
-        return [t, state, attrs.get("temperature"), attrs.get("cloud_coverage")]
+        return [t, state, attrs.get("temperature"), attrs.get("cloud_coverage"), attrs.get("humidity")]
     if k == "binary":
         return [t, state]
     v = _float(state)
@@ -201,11 +201,17 @@ class Collector:
         try:
             if groups["numeric"]:
                 await self._numeric(groups["numeric"], now)
+            refetch = [e for e in self.entities if kind_of(e) == "weather" and not self.store.get("humidity_refetched_" + e)]
+            for eid in refetch:
+                # rows from before the humidity was kept: fetched again with it, as far as the recorder still has them
+                groups["weather"] = [(e, s) for e, s in groups["weather"] if e != eid] + [(eid, int(oldest))]
             for k in ("climate", "weather"):
                 for eid, start in groups[k]:
                     res = await self.ha.history(_iso(start), _iso(now), [eid], attributes=True)
                     self.store.add_rows(eid, [row_for(eid, _ms(s.get("lu") or s.get("lc")), s.get("s"), s.get("a") or {})
                                               for s in res.get(eid, [])])
+                    if eid in refetch:
+                        self.store.put("humidity_refetched_" + eid, now)
             for eid, start in groups["binary"]:
                 res = await self.ha.history(_iso(start), _iso(now), [eid], attributes=False)
                 self.store.add_rows(eid, [[_ms(s.get("lu") or s.get("lc")), s.get("s")] for s in res.get(eid, [])])
