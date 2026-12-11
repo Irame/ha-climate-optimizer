@@ -193,6 +193,8 @@ button:disabled { opacity: 0.5; cursor: default; }
 .fold .off { font-size: 11.5px; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 0 7px; }
 .fold.disabled .head { opacity: 0.55; }
 .fold .fold-body { padding: 12px; }
+.fold .move { display: flex; gap: 4px; flex: none; }
+.fold .move button { min-width: 36px; min-height: 34px; padding: 0 6px; font-size: 15px; line-height: 1; }
 @media (prefers-reduced-motion: reduce) { .fold > summary::before { transition: none; } }
 .days { display: flex; gap: 3px; flex-wrap: wrap; }
 .days label { display: inline-flex; align-items: center; gap: 2px; font-size: 12px; }

@@ -882,7 +882,7 @@ pages.comfort = async (redraw) => {
   html += '</table></div><p class="hint">Rooms without a comfort temperature carry no comfort cost (the hallway, usually).</p></div>';
   // rules
   html += `<div class="card"><div class="toolbar"><h3 style="margin:0">Rules</h3><span class="spacer"></span><button id="rule-add">Add rule</button></div>
-    <p class="hint">A rule switches a room to another comfort function, moves its comfort temperature, keeps units off, limits their fan level (quiet at night), or keeps airing from being suggested, at recurring times. Where rules overlap, the higher priority wins. "Every other week, Monday to Thursday evenings": weekly, every 2 weeks, those four days, 18:00–23:00, starting on a Monday of an "on" week.</p>
+    <p class="hint">A rule switches a room to another comfort function, moves its comfort temperature, keeps units off, limits their fan level (quiet at night), or keeps airing from being suggested, at recurring times. Where rules overlap, the higher priority wins; at equal priority, the one further down the list (↑ ↓ to move). "Every other week, Monday to Thursday evenings": weekly, every 2 weeks, those four days, 18:00–23:00, starting on a Monday of an "on" week.</p>
     <div id="rule-list"></div></div>`;
   html += `<div class="card"><h3>Calendar</h3><div class="fields"><label class="field">Calendar entity<select id="cal">${entityOptions('calendar', D.calendar, '— no calendar —')}</select></label></div>
     <p class="hint">Events override every rule for their time. The title says what: <code>Wohnzimmer: Relaxed</code> picks a comfort function, <code>Schlafzimmer: aus</code> keeps the units there off, <code>Alle: +1</code> raises every comfort temperature by 1 K, <code>Wohnzimmer: 23 °C</code> has the room at 23 °C from the event's start to its end (heated ahead), <code>Schlafzimmer: Stufe 1</code> (or <code>leise</code> for the quietest) limits the fan level there, <code>Lüften: aus</code> suggests no airing then. Rooms match by their name, id, the usual German names (Büro, Schlafzimmer, Wohnzimmer, Küche, Bad, Flur) or the names given in Settings; functions by name or id, and Normal, Entspannt, Streng, Frostschutz.</p></div>`;
@@ -1002,6 +1002,15 @@ pages.comfort = async (redraw) => {
     } catch (e) { msg.textContent = 'Not saved: ' + e.message; }
   };
   if (keepY !== null) window.scrollTo(0, keepY);
+  if (S.keepAt) {  // a rule just moved: where it was on the screen
+    const el = root.querySelector(S.keepAt.sel);
+    if (el) {
+      window.scrollBy(0, el.getBoundingClientRect().top - S.keepAt.top);
+      const b = el.querySelector(`[data-move="${S.keepAt.move}"]`);
+      (b && !b.disabled ? b : el.querySelector('[data-move]:not(:disabled)'))?.focus({ preventScroll: true });
+    }
+    S.keepAt = null;
+  }
   if (S.scrollTo) {  // a rule or function just added: its top just below the header that stays
     const el = root.querySelector(S.scrollTo);
     if (el) window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - ($('header')?.offsetHeight || 0) - 8);
@@ -1089,7 +1098,8 @@ function ruleEditor(r, i, D, fnOpts) {
     ? (r.action === 'max_level' ? L.units.filter(u => u.kind === 'ac') : L.units).map(u => `<label class="check"><input type="checkbox" data-unit="${u.id}" ${r.units.includes(u.id) ? 'checked' : ''}>${esc(u.name)}</label>`).join(' ')
     : L.zones.map(z => `<label class="check"><input type="checkbox" data-zone="${z.id}" ${r.zones.includes(z.id) ? 'checked' : ''}>${esc(z.name)}</label>`).join(' ');
   box.innerHTML = `<summary><input type="checkbox" data-k="enabled" ${r.enabled ? 'checked' : ''} title="on" aria-label="rule on">
-      <span class="head"><b data-sum-name></b><span class="what" data-sum-what></span></span><span class="off">off</span></summary>
+      <span class="head"><b data-sum-name></b><span class="what" data-sum-what></span></span><span class="off">off</span>
+      <span class="move"><button type="button" data-move="-1" ${i === 0 ? 'disabled' : ''} aria-label="Move up" title="Move up">↑</button><button type="button" data-move="1" ${i === D.rules.length - 1 ? 'disabled' : ''} aria-label="Move down" title="Move down: wins over the rules above it at equal priority">↓</button></span></summary>
     <div class="fold-body"><div class="row" style="margin-bottom:8px">
       <input data-k="name" value="${esc(r.name)}" style="font-weight:600;flex:1;min-width:160px">
       <select data-k="action"><option value="comfort" ${r.action === 'comfort' ? 'selected' : ''}>Comfort function</option><option value="offset" ${r.action === 'offset' ? 'selected' : ''}>Comfort temperature ±</option><option value="lockout" ${r.action === 'lockout' ? 'selected' : ''}>Keep units off</option><option value="max_level" ${r.action === 'max_level' ? 'selected' : ''}>Limit the fan level</option><option value="no_airing" ${r.action === 'no_airing' ? 'selected' : ''}>No airing suggested</option><option value="no_venting" ${r.action === 'no_venting' ? 'selected' : ''}>No windows open to cool</option></select>
@@ -1148,6 +1158,15 @@ function ruleEditor(r, i, D, fnOpts) {
   box.querySelectorAll('[data-zone]').forEach(c => c.onchange = () => { r.zones = [...box.querySelectorAll('[data-zone]')].filter(x => x.checked).map(x => x.dataset.zone); head(); });
   box.querySelectorAll('[data-unit]').forEach(c => c.onchange = () => { r.units = [...box.querySelectorAll('[data-unit]')].filter(x => x.checked).map(x => x.dataset.unit); head(); });
   box.querySelector('[data-del]').onclick = () => { D.rules.splice(i, 1); pages.comfort(true); };
+  box.querySelectorAll('[data-move]').forEach(b => b.onclick = e => {
+    e.preventDefault();  // a button in the summary: no folding
+    const j = i + +b.dataset.move;
+    if (j < 0 || j >= D.rules.length) return;
+    [D.rules[i], D.rules[j]] = [D.rules[j], D.rules[i]];
+    // the rule stays where it was on the screen, its button under the finger (or the keyboard's focus)
+    S.keepAt = { sel: `.fold.rule[data-rule-id="${CSS.escape(r.id)}"]`, top: box.getBoundingClientRect().top, move: b.dataset.move };
+    pages.comfort(true);
+  });
   return box;
 }
 
