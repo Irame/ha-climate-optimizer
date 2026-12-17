@@ -1,4 +1,4 @@
-import { ChartGroup, curveChart, fmtTime, fmtDay } from './chart.js';
+import { ChartGroup, curveChart, barChart, fmtTime, fmtDay } from './chart.js';
 
 // ---- basics -------------------------------------------------------------------
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -146,7 +146,7 @@ let resizeTimer;
 // Charts are drawn for a width: redraw them when it changes. Only then: on a
 // phone the keyboard changes the height, and redrawing a form under it would
 // take the focus and what was typed.
-const CHART_PAGES = new Set(['dashboard', 'history', 'model']);
+const CHART_PAGES = new Set(['dashboard', 'history', 'energy', 'model']);
 let lastWidth = window.innerWidth;
 window.addEventListener('resize', () => {
   clearTimeout(resizeTimer);
@@ -737,14 +737,9 @@ pages.history = async (redraw) => {
     ${h.error ? `<div class="msg err">${esc(h.error)}</div>` : ''}
     <div class="card"><div id="hist-chart"></div></div>
     <div class="card"><h3>How long the plans took</h3><div id="took-chart"></div></div>
-    <div class="card"><h3>Energy and cost</h3><div id="hist-sum"></div></div>
-    <div class="card"><h3>Electricity per day: expected and measured</h3><div id="energy-days"><p class="hint">Loading…</p></div></div>
-    <div class="card"><div class="toolbar"><h3 style="margin:0">Tariffs compared</h3><span class="spacer"></span><div class="chips" id="tariff-days">${[14, 30, 60].map(x => `<button class="chip ${(S.tariffDays || 30) === x ? 'active' : ''}" data-d="${x}">${x} days</button>`).join('')}</div></div><div id="tariffs"><p class="hint">Loading…</p></div></div>`;
+    <div class="card"><h3>Energy and cost</h3><div id="hist-sum"></div><p class="hint">Per day, month and year: the <a href="#energy">Energy</a> page.</p></div>`;
   root.querySelectorAll('#hist-range button').forEach(b => b.onclick = () => { S.histHours = +b.dataset.h; S.histLong = null; pages.history(); });
   zoneChips($('#hist-zones'), () => pages.history(true));
-  api('energy/days?days=14').then(drawEnergyDays).catch(e => { const b = $('#energy-days'); if (b) b.innerHTML = `<p class="hint">${esc(e.message)}</p>`; });
-  root.querySelectorAll('#tariff-days button').forEach(b => b.onclick = () => { S.tariffDays = +b.dataset.d; root.querySelectorAll('#tariff-days button').forEach(x => x.classList.toggle('active', x === b)); drawTariffs(); });
-  drawTariffs();
   drawPlanTook(h);
   if (!h.t) { $('#hist-sum').innerHTML = '<p class="hint">Nothing recorded for this time yet.</p>'; return; }
   const g = new ChartGroup($('#hist-chart'), { x0: h.start, x1: h.end, now: h.end, tz: S.tz });
@@ -827,6 +822,115 @@ function drawPlanTook(h) {
 // Per day: what the day's first plan expected the units to draw, against what they drew, over
 // the same hours; the bars side by side, the numbers beside them (a table, readable without color).
 // ---- tariffs compared: the household's use of the last days at other prices ----------------
+// ---- energy ------------------------------------------------------------------------
+// Expected and measured by day, month or year (kept per day, energy.py), the last fortnight's
+// days in detail, and the tariffs compared.
+const EN_VIEWS = { month: 'Month', year: 'Year', all: 'All years' };
+pages.energy = async (redraw) => {
+  const root = $('#page-energy');
+  if (!S.enView) { try { S.enView = localStorage.getItem('co-energy-view') || 'month'; } catch { S.enView = 'month'; } }
+  if (!EN_VIEWS[S.enView]) S.enView = 'month';
+  if (redraw && S.enData) { drawEnergyBars(); return; }
+  await loadBase();
+  root.innerHTML = `<div class="toolbar"><h2 style="margin:0">Energy</h2></div>
+    <div class="card"><div class="toolbar"><h3 style="margin:0">Electricity: expected and measured</h3><span class="spacer"></span>
+      <div class="chips" id="en-view">${Object.entries(EN_VIEWS).map(([k, v]) => `<button class="chip ${S.enView === k ? 'active' : ''}" data-v="${k}">${v}</button>`).join('')}</div></div>
+      <div class="toolbar en-nav"><button class="chip" id="en-prev" aria-label="Before">‹</button><b id="en-title"></b><button class="chip" id="en-next" aria-label="After">›</button></div>
+      <div id="en-bars"><p class="hint">Loading…</p></div>
+      <p class="en-detail" id="en-detail" aria-live="polite"></p>
+      <p class="hint">Expected: what each day's first plan reckoned the units would draw that day. Measured: ${ENERGY_MEASURED}, plus the heaters' plugs. Each day is kept once over, so the months and years stay when the recorded readings are pruned (after ${S.config.history_days + 5} days).</p></div>
+    <div class="card"><h3>The last fortnight, day by day</h3><div id="energy-days"><p class="hint">Loading…</p></div></div>
+    <div class="card"><div class="toolbar"><h3 style="margin:0">Tariffs compared</h3><span class="spacer"></span><div class="chips" id="tariff-days">${[14, 30, 60].map(x => `<button class="chip ${(S.tariffDays || 30) === x ? 'active' : ''}" data-d="${x}">${x} days</button>`).join('')}</div></div><div id="tariffs"><p class="hint">Loading…</p></div></div>`;
+  root.querySelectorAll('#en-view button').forEach(b => b.onclick = () => {
+    S.enView = b.dataset.v; S.enAt = null;
+    try { localStorage.setItem('co-energy-view', S.enView); } catch { }
+    root.querySelectorAll('#en-view button').forEach(x => x.classList.toggle('active', x === b));
+    loadEnergyBars();
+  });
+  $('#en-prev').onclick = () => { if (S.enData?.prev) { S.enAt = S.enData.prev; loadEnergyBars(); } };
+  $('#en-next').onclick = () => { if (S.enData?.next) { S.enAt = S.enData.next; loadEnergyBars(); } };
+  api('energy/days?days=14').then(drawEnergyDays).catch(e => { const b = $('#energy-days'); if (b) b.innerHTML = `<p class="hint">${esc(e.message)}</p>`; });
+  root.querySelectorAll('#tariff-days button').forEach(b => b.onclick = () => { S.tariffDays = +b.dataset.d; root.querySelectorAll('#tariff-days button').forEach(x => x.classList.toggle('active', x === b)); drawTariffs(); });
+  drawTariffs();
+  await loadEnergyBars();
+};
+
+async function loadEnergyBars() {
+  const q = `energy/bars?view=${S.enView}${S.enAt ? '&at=' + S.enAt : ''}`;
+  try {
+    S.enData = await api(q);
+  } catch (e) {
+    const b = $('#en-bars'); if (b) b.innerHTML = `<p class="hint">${esc(e.message)}</p>`;
+    return;
+  }
+  S.enAt = S.enData.at;
+  drawEnergyBars();
+}
+
+// a period's key as words: "Mon 15 Dec", "December 2026", "2026"
+function enName(view, key, long = false) {
+  if (view === 'all' || key.length === 4) return key;
+  const d = new Date(key.length === 7 ? key + '-01T12:00:00' : key + 'T12:00:00');
+  if (key.length === 7) return d.toLocaleDateString([], { month: long ? 'long' : 'short', year: long ? 'numeric' : undefined });
+  return d.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
+}
+
+// one bar (or the period's total) in words; a day's counts its hours measured, a longer time its days
+function enLine(b, title, day) {
+  if (!b.days) return `<b>${esc(title)}</b>: nothing recorded`;
+  const kwh = (v, e) => `${num(v, 1)} kWh${e !== null && e !== undefined ? ` (${num(e, 2)} €)` : ''}`;
+  const parts = [];
+  // over a longer time, on how many days each (the plans' expectations are kept since an update)
+  const on = n => !day && n < b.days ? ` on ${n} day${n === 1 ? '' : 's'}` : '';
+  parts.push(b.exp !== undefined && b.exp !== null ? `expected ${kwh(b.exp, b.exp_eur)}${on(b.exp_days)}` : 'no plan');
+  parts.push(b.meas !== undefined && b.meas !== null ? `measured ${kwh(b.meas, b.meas_eur)}${on(b.meas_days)}` : 'not measured');
+  if (b.exp_c && b.meas_c !== undefined && b.meas_c !== null) {
+    const d = (b.meas_c - b.exp_c) / b.exp_c * 100;
+    parts.push(`${d > 0 ? '+' : ''}${num(d, 0)} % over the ${b.hc} h both have`);
+  }
+  if (day) { if (b.h < b.n) parts.push(`measured ${b.h} of ${b.n} h`); }
+  else parts.push(`${b.days} day${b.days === 1 ? '' : 's'} recorded`);
+  return `<b>${esc(title)}${b.so_far ? ' (so far)' : ''}</b>: ${parts.join(' · ')}`;
+}
+
+function drawEnergyBars() {
+  const box = $('#en-bars'), D = S.enData;
+  if (!box || !D) return;
+  const view = D.view;
+  const title = view === 'month' ? enName('month', D.at, true) : view === 'year' ? D.at : 'All years';
+  $('#en-title').textContent = title;
+  $('#en-prev').disabled = !D.prev;
+  $('#en-next').disabled = !D.next;
+  const c = slot(7);
+  const name = b => view === 'month' ? enName('day', b.key) : view === 'year' ? enName('year', b.key, true) : b.key;
+  const labels = D.bars.map(b => view === 'month' ? String(+b.key.slice(8)) : view === 'year' ? enName('year', b.key) : b.key);
+  const short = labels.map(l => view === 'year' ? l.slice(0, 1) : l);
+  const soFar = D.bars.some(b => b.so_far && b.days);
+  const detail = $('#en-detail');
+  const showTotal = () => { detail.innerHTML = D.total?.days ? enLine({ ...D.total, so_far: soFar }, title, false) : 'Nothing recorded in this time yet.'; };
+  box.innerHTML = '<div class="legend" style="margin:0 0 6px"></div><div></div>';
+  const svg = barChart(box.lastElementChild, {
+    bands: D.bars.map(b => ({ a: b.exp ?? null, b: b.meas ?? null, faint: !!b.so_far })),
+    labels, short, color: c, height: 210, yFmt: v => num(v, v % 1 ? 1 : 0),
+    names: D.bars.map(b => enLine(b, name(b), view === 'month').replace(/<[^>]+>/g, '')),
+    onHover: i => { if (i === null) showTotal(); else detail.innerHTML = enLine(D.bars[i], name(D.bars[i]), view === 'month'); },
+    onPick: i => {
+      const b = D.bars[i];
+      if (view === 'month' || !b.days) { detail.innerHTML = enLine(b, name(b), view === 'month'); return; }
+      S.enView = view === 'year' ? 'month' : 'year';
+      S.enAt = b.key;
+      $('#page-energy').querySelectorAll('#en-view button').forEach(x => x.classList.toggle('active', x.dataset.v === S.enView));
+      loadEnergyBars();
+    },
+  });
+  // the expected as an outlined column beside, or (narrow) as a mark across the measured one
+  const exp = svg?.dataset.mode === 'mark'
+    ? `<i style="background:${css('--ink')};height:2px;width:12px"></i>`
+    : `<i style="border:1.5px solid ${c};background:transparent;height:10px;width:10px;box-sizing:border-box"></i>`;
+  box.firstElementChild.innerHTML = `<span>${exp}expected by the day's first plan</span><span><i style="background:${c};height:10px;width:10px"></i>measured</span>${soFar ? `<span><i style="background:${c};opacity:.45;height:10px;width:10px"></i>so far</span>` : ''}`;
+  showTotal();
+}
+
 async function drawTariffs() {
   const box = $('#tariffs');
   if (!box) return;

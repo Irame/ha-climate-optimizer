@@ -228,6 +228,15 @@ button:disabled { opacity: 0.5; cursor: default; }
 .multi .x:hover { color: var(--critical); }
 .multi select { flex: 1; min-width: 140px; }
 
+svg.chart.bars .band-hl { fill: var(--surface-2); }
+svg.chart.bars .target { stroke: var(--ink); stroke-width: 2; stroke-linecap: round; }
+svg.chart.bars .band-hit { cursor: pointer; outline: none; }
+svg.chart.bars .band-hit:focus-visible { stroke: var(--axis); stroke-width: 1; }
+.en-nav { margin: 6px 0 4px; gap: 8px; }
+.en-nav b { min-width: 9em; text-align: center; }
+.en-nav .chip:disabled { opacity: .4; cursor: default; }
+.en-detail { font-size: 13px; color: var(--ink-2); min-height: 2.6em; margin: 6px 0 4px; }
+.en-detail b { color: var(--ink); font-weight: 600; }
 .ebars { display: flex; flex-direction: column; gap: 2px; min-width: 80px; }
 .ebar { display: block; height: 6px; border-radius: 0 3px 3px 0; border: 1.5px solid; box-sizing: border-box; }
 .energy-days .e-day, .energy-days .num { white-space: nowrap; }

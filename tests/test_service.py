@@ -570,6 +570,33 @@ def test_energy_per_day_planned_and_measured(client):
     assert d0["compared_hours"] == 1 and d0["planned_kwh"] == 0.5 and d0["measured_kwh"] is not None
 
 
+def test_days_kept_for_the_months_and_years(client):
+    from climate_optimizer import energy
+
+    svc = client.svc
+    svc.store.put(energy.DAILY, {})
+    n = energy.snapshot(svc)
+    kept = svc.store.get(energy.DAILY)
+    today = datetime.now(svc.planner.tz()).date().isoformat()
+    assert n == len(kept) > 0 and today not in kept  # finished days only
+    first = min(kept)
+    assert kept[first]["meas"] > 0 and kept[first]["v"] == energy.METHOD
+    # kept as it was once its rows are gone; a day kept by an older way is reckoned anew while they last
+    old = {**kept[first], "meas": 99.0}
+    svc.store.put(energy.DAILY, {**kept, first: old, "2020-01-01": {**old, "v": 1}})
+    energy.snapshot(svc)
+    again = svc.store.get(energy.DAILY)
+    assert again[first]["meas"] == 99.0 and again["2020-01-01"]["meas"] == 99.0
+    svc.store.put(energy.DAILY, {**kept, first: {**old, "v": 1}})
+    energy.snapshot(svc)
+    assert svc.store.get(energy.DAILY)[first]["meas"] == kept[first]["meas"]
+    m = client.get("/api/energy/bars?view=month").json()
+    assert m["view"] == "month" and m["bars"] and any(b.get("so_far") for b in m["bars"])
+    y = client.get(f"/api/energy/bars?view=year&at={first[:4]}").json()
+    assert len(y["bars"]) == 12 and y["total"]["meas"] > 0
+    assert client.get("/api/energy/bars?view=all").json()["bars"][-1]["key"] == today[:4]
+
+
 def test_retrain_due():
     from zoneinfo import ZoneInfo
 

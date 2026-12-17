@@ -239,7 +239,7 @@ The container starts as root, hands its data directory to `PUID:PGID` (default `
 
 ### Electricity, expected and measured
 
-The overview shows what the units draw, measured on the phase and the heaters' plugs and then as planned, above the price; the tooltip has what it costs an hour. The History page lists, per day, what the day's first plan expected the units to draw against what they drew over the same hours, and what it cost. The overview's Today tile has the same for the day so far.
+The overview shows what the units draw, measured on the phase and the heaters' plugs and then as planned, above the price; the tooltip has what it costs an hour. The Energy page charts what the day's first plans expected the units to draw against what they drew: a column a day over a month, a month over a year, or a year each, with what it cost; tap a column for its figures, a month or a year to open it. Each finished day is kept once over (`GET /api/energy/bars?view=month|year|all&at=2026-12`), so the months and years stay after the recorded readings are pruned; on the first start with this version, the days still recorded are kept at once. Below, the last fortnight day by day, over the hours both have. The overview's Today tile has the same for the day so far.
 
 Measured, the AC units drew the outdoor unit's phase while one of them runs and for 10 minutes after the last stops (the outdoor unit may melt its coil once more), less what that phase draws at that hour of the day with every unit off (other loads there); never more than the learned electric limit, once training saw the unit reach it (more than that is another load). With every unit off longer, nothing counts. The heaters count from their plugs. The History page's phase chart shows the phase as recorded and the units' part of it.
 
@@ -247,7 +247,7 @@ Both pages also chart the outdoor unit's efficiency (COP) as the model estimates
 
 ### Tariffs compared
 
-The History page puts what the household used over the last 14, 30 or 60 days (every phase measured: the outdoor unit's and the other phases) at the prices recorded for each quarter hour, against tariffs to compare: one price, or times with their own (a night rate, a cheaper weekend), each with a monthly fee. It shows what each costs a month, what that is per kWh with the fees in, and the difference to now. `GET /api/tariffs/compare?days=30` gives the same. It prices what was used as it was used: with a night rate the plan would heat more at night, with one price all day it would shift less.
+The Energy page also puts what the household used over the last 14, 30 or 60 days (every phase measured: the outdoor unit's and the other phases) at the prices recorded for each quarter hour, against tariffs to compare: one price, or times with their own (a night rate, a cheaper weekend), each with a monthly fee. It shows what each costs a month, what that is per kWh with the fees in, and the difference to now. `GET /api/tariffs/compare?days=30` gives the same. It prices what was used as it was used: with a night rate the plan would heat more at night, with one price all day it would shift less.
 
 ### Diagnostics
 

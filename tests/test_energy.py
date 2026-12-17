@@ -58,3 +58,30 @@ def test_the_limit_caps_once_training_saw_it_reached():
     assert electric_cap(planner(24.3)) == 2.24
     assert electric_cap(planner(0.2)) is None  # not reached: the limit is only at least that
     assert electric_cap(SimpleNamespace(model=lambda: (None, params), report=None)) is None
+
+
+def test_bars_of_a_month_a_year_and_all_years():
+    from datetime import date
+
+    from climate_optimizer.energy import bars
+
+    day = {"exp": 10.0, "exp_eur": 3.0, "meas": 9.0, "meas_eur": 2.7, "exp_c": 10.0, "meas_c": 9.0, "hc": 24, "h": 24, "n": 24, "v": 2}
+    kept = {"2026-11-30": day, "2026-12-01": day, "2026-12-02": {**day, "exp": None, "exp_c": None, "hc": 0}}
+    today = date(2026, 12, 3)
+    now = {**day, "meas": 4.0, "h": 10}
+    m = bars(kept, now, today, "month", None)
+    assert m["at"] == "2026-12" and len(m["bars"]) == 31 and m["prev"] == "2026-11" and m["next"] is None
+    b1, b2, b3, b4 = m["bars"][:4]
+    assert b1["meas"] == 9.0 and b1["days"] == 1
+    assert "exp" not in b2 and b2["meas"] == 9.0  # no plan that day: measured only
+    assert b3["so_far"] and b3["meas"] == 4.0
+    assert "days" not in b4
+    assert m["total"]["meas"] == 22.0 and m["total"]["exp"] == 20.0 and m["total"]["days"] == 3
+    nov = bars(kept, now, today, "month", "2026-11")
+    assert nov["prev"] is None and nov["next"] == "2026-12" and len(nov["bars"]) == 30
+    assert bars(kept, now, today, "month", "2025-01")["at"] == "2026-11"  # before the first day kept: the first month
+    y = bars(kept, now, today, "year", "2026")
+    assert len(y["bars"]) == 12 and y["bars"][10]["meas"] == 9.0 and y["bars"][11]["meas"] == 22.0 and y["bars"][11]["days"] == 3
+    assert y["prev"] is None and y["next"] is None
+    a = bars(kept, None, today, "all", None)
+    assert [b["key"] for b in a["bars"]] == ["2026"] and a["bars"][0]["meas"] == 27.0

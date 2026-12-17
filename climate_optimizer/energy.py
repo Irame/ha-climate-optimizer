@@ -167,8 +167,132 @@ def energy_days(s, days: int) -> list[dict]:
             "measured_day_kwh": round(sum(r[2] for r in measured), 3) if measured else None,
             "measured_hours": len(measured), "compared_hours": len(covered),
             "planned_eur": round(sum(r[1] * r[3] for r in covered if r[3] is not None), 3) if covered else None,
-            "measured_eur": round(sum(r[2] * r[4] for r in measured if r[4] is not None), 3) if measured else None,
+            "measured_eur": round(sum(r[2] * r[4] for r in measured if r[4] is not None), 3) if any(r[4] is not None for r in measured) else None,
             "other_kwh": round(sum(other_h.get(r[0], 0.0) for r in rows), 3),
             "hours": rows,
         })
+    return out
+
+
+# ---- kept per day, for the months and years --------------------------------------------------
+DAILY = "energy_daily"  # {"YYYY-MM-DD": day_record}: not pruned with the rows
+METHOD = 2  # how the measured figures are reckoned: a day kept by an older way is reckoned anew while its rows last
+RECHECK_DAYS = 3  # the last days are reckoned anew each time (late readings, a backfill)
+
+
+def day_record(d: dict) -> dict:
+    """A day from energy_days, as kept: the whole day expected and measured (kWh, €), the same over
+    the hours both have, how many hours were measured and how many the day has."""
+    return {"exp": d["planned_day_kwh"], "exp_eur": d["planned_day_eur"],
+            "meas": d["measured_day_kwh"], "meas_eur": d["measured_eur"],
+            "exp_c": d["planned_kwh"], "meas_c": d["measured_kwh"], "hc": d["compared_hours"],
+            "h": d["measured_hours"], "n": len(d["hours"]), "v": METHOD}
+
+
+def snapshot(s) -> int:
+    """Keep each finished day's figures before its rows are pruned: every day the rows still cover,
+    the last few anew, and any kept by an older way. A day the rows now cover less of than when it
+    was kept stays as kept. Returns how many days were written."""
+    tz = s.planner.tz()
+    today = datetime.now(tz).date()
+    kept = s.store.get(DAILY) or {}
+    days = s.cfgs.config.history_days + 6  # the rows' days (pruned after history_days + 5) and today
+    changed = 0
+    for d in energy_days(s, days):
+        day = datetime.fromisoformat(d["date"]).date()
+        if day >= today or (d["measured_day_kwh"] is None and d["planned_day_kwh"] is None):
+            continue
+        old = kept.get(d["date"])
+        if old and old.get("v") == METHOD and (today - day).days > RECHECK_DAYS:
+            continue
+        if old and d["measured_hours"] < (old.get("h") or 0):
+            continue  # its first hours pruned already
+        rec = day_record(d)
+        if rec != old:
+            kept[d["date"]] = rec
+            changed += 1
+    if changed:
+        s.store.put(DAILY, kept)
+    return changed
+
+
+def _month(key: str) -> tuple[int, int]:
+    y, m = key[:7].split("-")
+    return int(y), int(m)
+
+
+def _add(acc: dict, r: dict) -> None:
+    for k in ("exp", "exp_eur", "meas", "meas_eur", "exp_c", "meas_c"):
+        if r.get(k) is not None:
+            acc[k] = (acc.get(k) or 0.0) + r[k]
+    for k in ("hc", "h", "n"):
+        acc[k] = acc.get(k, 0) + (r.get(k) or 0)
+    # days counted: a day's record is one; a bar's, its own count
+    acc["days"] = acc.get("days", 0) + r.get("days", 1)
+    acc["exp_days"] = acc.get("exp_days", 0) + r.get("exp_days", int(r.get("exp") is not None))
+    acc["meas_days"] = acc.get("meas_days", 0) + r.get("meas_days", int(r.get("meas") is not None))
+
+
+def _rounded(acc: dict) -> dict:
+    return {k: (round(v, 3) if isinstance(v, float) else v) for k, v in acc.items()}
+
+
+def bars(kept: dict, today_rec: dict | None, today, view: str, at: str | None) -> dict:
+    """The bars of a month (a day each), a year (a month each) or all years (a year each), from the
+    days kept and today so far. at: "YYYY-MM" for a month, "YYYY" for a year; else the current one."""
+    days = dict(kept)
+    if today_rec is not None:
+        days[today.isoformat()] = {**today_rec, "so_far": True}
+    first = min(days) if days else today.isoformat()
+    fy, fm = _month(first)
+    out: dict = {"view": view, "today": today.isoformat(), "first": first[:10]}
+    bars_: list[dict] = []
+    if view == "year":
+        y = int(at) if at and at.isdigit() else today.year
+        y = min(max(y, fy), today.year)
+        for m in range(1, 13):
+            acc: dict = {"key": f"{y:04d}-{m:02d}"}
+            for k, r in days.items():
+                if k.startswith(acc["key"]):
+                    _add(acc, r)
+            acc["so_far"] = (y, m) == (today.year, today.month)
+            bars_.append(_rounded(acc))
+        out.update(at=f"{y:04d}", prev=f"{y - 1:04d}" if y > fy else None, next=f"{y + 1:04d}" if y < today.year else None)
+    elif view == "all":
+        for y in range(fy, today.year + 1):
+            acc = {"key": f"{y:04d}"}
+            for k, r in days.items():
+                if k.startswith(acc["key"]):
+                    _add(acc, r)
+            acc["so_far"] = y == today.year
+            bars_.append(_rounded(acc))
+        out.update(at=None, prev=None, next=None)
+    else:
+        out["view"] = "month"
+        try:
+            y, m = _month(at) if at else (today.year, today.month)
+        except ValueError:
+            y, m = today.year, today.month
+        if (y, m) > (today.year, today.month):
+            y, m = today.year, today.month
+        if (y, m) < (fy, fm):
+            y, m = fy, fm
+        d = datetime(y, m, 1).date()
+        while d.month == m:
+            k = d.isoformat()
+            acc = {"key": k}
+            if k in days:
+                _add(acc, days[k])
+                acc["so_far"] = bool(days[k].get("so_far"))
+            bars_.append(_rounded(acc))
+            d += timedelta(days=1)
+        pm, nm = (y, m - 1) if m > 1 else (y - 1, 12), (y, m + 1) if m < 12 else (y + 1, 1)
+        out.update(at=f"{y:04d}-{m:02d}", prev=f"{pm[0]:04d}-{pm[1]:02d}" if pm >= (fy, fm) else None,
+                   next=f"{nm[0]:04d}-{nm[1]:02d}" if nm <= (today.year, today.month) else None)
+    total: dict = {}
+    for b in bars_:
+        if b.get("days"):
+            _add(total, b)
+    out["bars"] = bars_
+    out["total"] = _rounded(total)
     return out

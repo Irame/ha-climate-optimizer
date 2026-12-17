@@ -118,6 +118,10 @@ class Service:
                 self.collector.tick()
             if time.time() - last_prune > 6 * 3600:
                 last_prune = time.time()
+                try:  # the days' energy kept before their rows go
+                    await asyncio.to_thread(energy.snapshot, self)
+                except Exception:
+                    log.exception("keeping the days' energy")
                 self.store.prune(int((time.time() - (self.cfgs.config.history_days + 5) * 86400) * 1000))
 
     async def _plan_loop(self) -> None:
@@ -430,14 +434,26 @@ def create_app(service: Service | None = None, data_dir: Path | None = None) -> 
         asyncio.create_task(s.planner.replan(fresh=True))
         return {"close_not_before": int(until)}
 
+    def energy_key(s, days: int) -> tuple:
+        # the day's first plans' expectations are in it: one kept anew asks anew; the electric limit, as learned
+        return ("energy_days", days, s.cfgs.config.model_dump_json(), json.dumps(s.store.get("forecasts") or {}, sort_keys=True),
+                (s.planner.report or {}).get("trained_at"))
+
     @app.get("/api/energy/days", dependencies=[Depends(auth)])
-    async def energy(days: int = 14):
+    async def energy_per_day(days: int = 14):
         s = svc()
         days = max(1, min(days, 60))
-        # the day's first plans' expectations are in it: one kept anew asks anew
-        key = ("energy_days", days, s.cfgs.config.model_dump_json(), json.dumps(s.store.get("forecasts") or {}, sort_keys=True),
-               (s.planner.report or {}).get("trained_at"))  # the electric limit, as learned
-        return _json(await s.computed.get(key, lambda: energy_days(s, days)))
+        return _json(await s.computed.get(energy_key(s, days), lambda: energy_days(s, days)))
+
+    @app.get("/api/energy/bars", dependencies=[Depends(auth)])
+    async def energy_bars(view: str = "month", at: str = ""):
+        """The Energy page's bars: view "month" (a day each, at "YYYY-MM"), "year" (a month each, at
+        "YYYY") or "all" (a year each), expected and measured, from the days kept and today so far."""
+        s = svc()
+        today = await s.computed.get(energy_key(s, 1), lambda: energy_days(s, 1))
+        rec = energy.day_record(today[0]) if today else None
+        now = datetime.now(s.planner.tz()).date()
+        return _json(energy.bars(s.store.get(energy.DAILY) or {}, rec, now, view, at or None))
 
     @app.get("/api/defrost", dependencies=[Depends(auth)])
     async def defrost(days: int = 14):

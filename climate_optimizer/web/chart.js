@@ -380,3 +380,80 @@ export function curveChart(container, opts) {
   container.appendChild(svg);
   return svg;
 }
+
+// A column with a rounded top (4px), square at the baseline.
+function colPath(x, y, w, h, r = 4) {
+  r = Math.min(r, w / 2, h);
+  if (h <= 0) return '';
+  return `M${x},${y + h}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + h}Z`;
+}
+
+// Columns in pairs, one band each: the first of each pair outlined, the second filled, in one color
+// (expected and measured). opts: { bands: [{ a, b, faint }], labels, short, color, height, yFmt,
+// onHover(i | null), onPick(i), selected }. A band's whole height is its hit area.
+export function barChart(container, opts) {
+  if (!container.clientWidth && typeof ResizeObserver !== 'undefined') {
+    container.innerHTML = '';
+    const ro = new ResizeObserver(() => { if (container.clientWidth) { ro.disconnect(); barChart(container, opts); } });
+    ro.observe(container);
+    return null;
+  }
+  const { bands, labels = [], short = labels, color, height = 200, yFmt = v => String(v), onHover, onPick, selected = null, names = [] } = opts;
+  container.innerHTML = '';
+  const width = Math.max(240, container.clientWidth || 420);
+  const L = 44, R = 6, T = 10, B = 24;
+  const n = Math.max(1, bands.length);
+  const bw = (width - L - R) / n;
+  let yhi = 0;
+  for (const b of bands) yhi = Math.max(yhi, b.a ?? 0, b.b ?? 0);
+  const yt = niceTicks(0, yhi || 1, 4);
+  const ymax = Math.max(yhi || 1, yt[yt.length - 1]);
+  const Y = v => T + (1 - v / ymax) * (height - T - B);
+  const svg = el('svg', { viewBox: `0 0 ${width} ${height}`, width: '100%', class: 'chart bars', role: 'img' });
+  for (const v of yt) {
+    el('line', { x1: L, x2: width - R, y1: Y(v), y2: Y(v), class: v === 0 ? 'grid strong' : 'grid' }, svg);
+    el('text', { x: L - 5, y: Y(v) + 4, class: 'tick', 'text-anchor': 'end' }, svg).textContent = yFmt(v);
+  }
+  // labels: the short ones where the long do not fit, and only every so many where those do not either
+  const chars = a => Math.max(1, ...a.map(s => String(s ?? '').length));
+  const useShort = chars(labels) * 6.5 + 4 > bw;
+  const lab = useShort ? short : labels;
+  const every = [1, 2, 3, 5, 7, 10].find(k => k * bw >= chars(lab) * 6.5 + 6) || 10;
+  const hl = el('rect', { x: 0, y: T, width: bw, height: height - T - B, class: 'band-hl', visibility: 'hidden' }, svg);
+  // side by side, each at most 12 px and 2 px apart, where both fit at 5 px at least; else (a month
+  // on a phone) the second as the column and the first as a mark across it
+  const pair = (bw - 4) / 2 - 1 >= 5;
+  const col = pair ? Math.min(12, (bw - 4) / 2 - 1) : Math.max(3, Math.min(12, bw - 4));
+  svg.dataset.mode = pair ? 'pair' : 'mark';
+  const has = v => v !== null && v !== undefined && v > 0;
+  bands.forEach((b, i) => {
+    const x0 = L + i * bw, mid = x0 + bw / 2;
+    if (pair && has(b.a)) {
+      const h = Y(0) - Y(b.a);
+      el('path', { d: colPath(mid - 1 - col + 0.75, Y(b.a) + 0.75, col - 1.5, h - 0.75), fill: 'none', stroke: color, 'stroke-width': 1.5 }, svg);
+    }
+    if (has(b.b)) {
+      el('path', { d: colPath(pair ? mid + 1 : mid - col / 2, Y(b.b), col, Y(0) - Y(b.b)), fill: color, 'fill-opacity': b.faint ? 0.45 : 1 }, svg);
+    }
+    if (!pair && has(b.a)) el('line', { x1: mid - col / 2 - 2, x2: mid + col / 2 + 2, y1: Y(b.a), y2: Y(b.a), class: 'target' }, svg);
+    if (i % every === 0 && lab[i] !== undefined) el('text', { x: mid, y: height - 8, class: 'tick', 'text-anchor': 'middle' }, svg).textContent = lab[i];
+  });
+  const show = i => {
+    if (i === null) { hl.setAttribute('visibility', 'hidden'); return; }
+    hl.setAttribute('x', L + i * bw);
+    hl.setAttribute('visibility', 'visible');
+  };
+  // hit areas last, over the columns: the whole band, wider than the columns
+  bands.forEach((b, i) => {
+    const r = el('rect', { x: L + i * bw, y: T, width: bw, height: height - T - B, fill: 'transparent', tabindex: 0, class: 'band-hit', 'aria-label': names[i] || labels[i] || '' }, svg);
+    if (names[i]) el('title', {}, r).textContent = names[i];
+    r.addEventListener('pointerenter', () => { show(i); onHover?.(i); });
+    r.addEventListener('focus', () => { show(i); onHover?.(i); });
+    r.addEventListener('click', () => { show(i); onPick?.(i); });
+    r.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onPick?.(i); } });
+  });
+  svg.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse') { show(selected); onHover?.(null); } });
+  show(selected);
+  container.appendChild(svg);
+  return svg;
+}
