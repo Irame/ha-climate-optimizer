@@ -11,11 +11,13 @@ within a minute or two, a few minutes there, then back. Found here in one-minute
   (at least two: one low minute is the meter, or a unit changing level).
 
 With another load on the phase (a car charging, the oven) the phase does not fall to a fraction:
-it falls by the unit's part. A fall by `min_dip_kw` or more that comes back (to within a quarter
-of how deep it went, roughly) counts too, but only where the outdoor unit's own thermometer warmed
-by `warm` meanwhile: melting the coil warms the air at it, a unit easing off does not. Where that
-thermometer is live and stays put, a fall to a fraction is not counted either (a unit easing off
-far). Without one, or one that has not changed in the hour, the fraction alone decides as before.
+it falls by the unit's part. A fall by `min_dip_kw` or more from a steady draw (none of the ten
+minutes before under `steady` of their median: not a start-up still climbing, nor a unit already
+easing off; and from the minute it falls, not from inside a fall turned away) that comes back (to within a quarter of how deep it went, roughly) counts too, but only
+where the outdoor unit's own thermometer warmed by `warm` meanwhile: melting the coil warms the air
+at it, a unit easing off does not. Where that thermometer is live and stays put, a fall to a
+fraction is not counted either (a unit easing off far). Without one, or one that has not changed in
+the hour, the fraction alone decides as before.
 
 Right after the units stop, the outdoor unit often melts its coil once more before resting: the
 phase falls with the compressor, rises again to a few hundred watts for two or three minutes, and
@@ -48,7 +50,7 @@ def warmed(unit_t, k: int, j: int, pre_min: int = 10, warm: float = 0.3, look: i
 
 def detect(t: np.ndarray, kw: np.ndarray, running: np.ndarray, tout: np.ndarray | None = None, unit_t: np.ndarray | None = None, *,
            pre_min: int = 10, max_len: int = 20, drop: float = 0.45, recover: float = 0.75, min_pre_kw: float = 0.8,
-           min_dip_kw: float = 0.6, warm: float = 0.3) -> list[dict]:
+           min_dip_kw: float = 0.6, warm: float = 0.3, steady: float = 0.7) -> list[dict]:
     """t: minute starts (ms, one a minute); kw: the phase's draw; running: some AC unit heating;
     unit_t: the outdoor unit's thermometer (°C), where there is one."""
     kw = np.asarray(kw, float)
@@ -68,7 +70,8 @@ def detect(t: np.ndarray, kw: np.ndarray, running: np.ndarray, tout: np.ndarray 
             before = kw[k - pre_min:k]
             pre = float(np.nanmedian(before)) if np.isfinite(before).any() else np.nan
             share = np.isfinite(pre) and pre >= min_pre_kw and kw[k] < drop * pre
-            part = np.isfinite(pre) and pre >= min_pre_kw and not share and pre - kw[k] >= min_dip_kw
+            part = np.isfinite(pre) and pre >= min_pre_kw and not share and pre - kw[k] >= min_dip_kw \
+                and np.nanmin(before) >= steady * pre and not pre - kw[k - 1] >= min_dip_kw  # from where it falls, not from inside
             if share or part:
                 j, low = k, kw[k]
                 while j < n and j - k <= max_len:

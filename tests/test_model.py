@@ -503,6 +503,12 @@ def test_defrosts_with_another_load_on_the_phase():
     unit[41:47] = 0.0
     kw[100:106] = 3.6  # easing off by as much: the thermometer stays put
     kw[150:156] = 0.5  # to a fraction, the thermometer still: easing off far
+    # still climbing from a start: the ten minutes before were not steady, though it dips and warms;
+    # nor found a few minutes on, from inside that dip
+    run[52:60], kw[52:60] = False, 0.1
+    kw[60:70] = [1.0, 1.6, 2.4, 3.2, 4.0, 4.5, 4.6, 4.6, 4.5, 4.6]
+    kw[70:75] = 3.4
+    unit[70:74] = 0.5
     ev = detect(t, kw, run, None, unit)
     assert [(e["start"] // 60_000, e["minutes"], e["loaded"], e["warmed"]) for e in ev] == [(40, 8, True, True)]
     assert [e["start"] // 60_000 for e in detect(t, kw, run)] == [150]  # without the thermometer: the fraction alone
@@ -569,6 +575,41 @@ def test_the_frost_model_is_learned_from_the_defrosts_found():
     known = np.ones(n, bool)
     known[: n // 2] = False
     assert frost.fit(running, tout, e_air, events, known=known)["events"] < len(events) // 2 + 2
+
+
+def test_a_stop_after_a_run_with_no_defrost_in_it_counts_against_frost_there():
+    """Cold nights defrost; mild afternoons (4.6 °C) run five hours without one and end in a stop
+    that clears the coil. A coil far below the air would have frosted those afternoons over: that
+    counts against it, though the stop clears the frost."""
+    from climate_optimizer.model import frost
+
+    true = {**frost.DEFAULT, "coil_dk": 4.0, "rate": 0.02, "melt": 0.03}
+    rng = np.random.default_rng(5)
+    n = 12 * 1440
+    m = np.arange(n) % 1440
+    cold, mild = m < 480, (m >= 720) & (m < 1020)
+    running = cold | mild
+    tout = np.where(cold, -2.0, np.where(mild, 4.6, 8.0)) + rng.normal(0, 0.2, n)
+    e_air = frost.vapour(tout, 0.9)
+    g = true["rate"] * frost.growth(tout, e_air, true["coil_dk"])
+    F, events, stops = 0.0, [], []
+    for k in range(n):
+        if running[k]:
+            F += g[k]
+            if F >= 1.0:
+                events.append(k)
+                F = 0.0
+        else:
+            if m[k] == 1020:
+                stops.append(k)
+                F = 0.0
+            F = max(0.0, F - true["melt"] * max(tout[k], 0.0))
+    assert not any(mild[k] for k in events) and len(stops) == 12
+    p = frost.fit(running, tout, e_air, events, stops)
+    assert p["coil_dk"] == pytest.approx(4.0, abs=0.5) and p["rate"] == pytest.approx(0.02, rel=0.1)
+    # the coil the nights alone would leave (7 K) frosts the afternoons over
+    afternoons = frost.replay({**p, "coil_dk": 7.0}, running, tout, e_air, events + stops)[mild]
+    assert afternoons.max() > 1
 
 
 def test_room_size_and_rated_capacity_set_where_training_starts():

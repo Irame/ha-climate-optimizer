@@ -107,7 +107,8 @@ def fit(running, tout, e_air, events, stops=(), known=None, min_events: int = 5)
     """The parameters that best put the defrosts found at a frost of 1.
 
     running, tout, e_air: by the minute; events: the minutes the defrosts in runs began; stops: those
-    after a stop began (clear the frost, not scored); known: minutes where the phase was read by the
+    after a stop began (clear the frost, not scored as a defrost, but frost that crossed 1 before them
+with no defrost counts against, as in the last stretch); known: minutes where the phase was read by the
     minute (elsewhere a defrost could not have been found, so the frost is not known: started again
     from 0 after, and the first defrost after not scored). DEFAULT with too few defrosts."""
     running = np.asarray(running, bool)
@@ -150,6 +151,8 @@ def fit(running, tout, e_air, events, stops=(), known=None, min_events: int = 5)
             top[:] = 0.0
             fresh = False
         elif is_st[k]:
+            if not fresh:
+                loss += np.log(np.maximum(top, 1.0)) ** 2  # crossed 1 in the run before, with no defrost in it
             F[:] = 0.0
             top[:] = 0.0
             fresh = False
