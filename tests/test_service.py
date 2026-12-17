@@ -179,6 +179,9 @@ def test_installable_as_an_app(client):
         assert r.status_code == 200 and r.headers["content-type"].startswith("application/manifest+json")
         m = r.json()
         assert m["display"] == "standalone" and m["start_url"] == "./"
+        # Chrome on Android paints the navigation bar of the installed app from these, whatever the
+        # page says: the dark page, so that the bar is not white under it in dark mode
+        assert m["background_color"] == m["theme_color"] == "#0d0d0d"
         sizes = {i["sizes"] for i in m["icons"] if i["type"] == "image/png"}
         assert {"192x192", "512x512"} <= sizes and any(i["purpose"] == "maskable" for i in m["icons"])
         for i in m["icons"]:

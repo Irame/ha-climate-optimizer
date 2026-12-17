@@ -251,6 +251,8 @@ Behind a proxy under a path (`https://example.org/climate/`) it works as well: t
 
 iPhones add the page to the home screen over plain HTTP too, full screen, only without the offline page.
 
+The status bar at the top follows the phone's light or dark mode. The navigation bar at the bottom Chrome colours from the app as installed: dark (as the page in dark mode), so in light mode it can stay dark there until Chrome follows the theme (version 156 on, reportedly). A change to these colours reaches an installed app only once Chrome updates it (it checks now and then as the app opens), or at once by removing the app and installing it again.
+
 ### Electricity, expected and measured
 
 The overview shows what the units draw, measured on the phase and the heaters' plugs and then as planned, above the price; the tooltip has what it costs an hour. The Energy page charts what the day's first plans expected the units to draw against what they drew: a column a day over a month, a month over a year, or a year each, with what it cost; tap a column for its figures, a month or a year to open it. Each finished day is kept once over (`GET /api/energy/bars?view=month|year|all&at=2026-12`), so the months and years stay after the recorded readings are pruned; on the first start with this version, the days still recorded are kept at once. Below, the last fortnight day by day, over the hours both have. The overview's Today tile has the same for the day so far.
