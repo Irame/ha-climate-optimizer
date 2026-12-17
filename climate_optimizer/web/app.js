@@ -656,8 +656,8 @@ function copPanel(g, hist, P, info, now) {
   return cp;
 }
 
-// What the units draw: the phase and the heaters' plugs as measured, then the plan; what it
-// costs an hour at the price of the moment, in the tooltip.
+// What the units draw: as measured (the units' part of the phase, and the heaters' plugs), then
+// the plan; what it costs an hour at the price of the moment, in the tooltip.
 function elecPanel(g, hist, P, prices, now) {
   const ep = g.add({ title: 'Electricity (kW): measured on the phase and plugs, then planned', unit: 'kW', height: 110, yMin: 0, fmt: v => v.toFixed(1) });
   const priceAt = t => { const p = prices.find(p => p[0] <= t && t < p[1]); return p ? p[2] : null; };
@@ -665,10 +665,11 @@ function elecPanel(g, hist, P, prices, now) {
   const ct = (t, v) => { const p = priceAt(t); return v === null || p === null ? null : v * p * 100; };
   if (hist?.t && hist.phase) {
     const heat = Object.values(hist.heater || {});
+    const ac = hist.units_kw || hist.phase;  // the units' part, as the energy figures count it
     const t = [], y = [];
     hist.t.forEach((x, i) => {
       if (x >= now) return;
-      const v = hist.phase[i];
+      const v = ac[i];
       t.push(x);
       y.push(v === null || v === undefined ? null : v + heat.reduce((a, arr) => a + (arr[i] || 0), 0));
     });
@@ -682,6 +683,10 @@ function elecPanel(g, hist, P, prices, now) {
   }
   return ep;
 }
+
+// How the measured figures are counted (energy.py)
+const ENERGY_AFTER_MIN = 10;
+const ENERGY_MEASURED = `the outdoor unit's phase while an AC unit runs and ${ENERGY_AFTER_MIN} min after, less what the phase draws at that hour with every unit off, at most the learned electric limit (once reached)`;
 
 // The day so far: measured against what its first plan expected for those hours; what is left, as planned now.
 function todayTile(P) {
@@ -698,7 +703,7 @@ function todayTile(P) {
     P.electric.forEach((v, k) => { const a = P.t[k], b = Math.min(P.t[k + 1], midnight); if (b > a) rest += v * (b - a) / H; });
   }
   const sub = both.length ? `the day's first plan (${fmtTime(d.forecast_made, S.tz)}) expected ${num(plannedThen, 1)} kWh for those hours (${num(measThen, 1)} measured)` : 'no plan from the start of the day';
-  return `<div class="stat"><div class="k">Today</div><div class="v">${num(meas, 1)} kWh</div><div class="s">so far · ${sub} · ${num(rest, 1)} kWh more planned</div></div>`;
+  return `<div class="stat" title="Measured: ${esc(ENERGY_MEASURED)}, plus the heaters' plugs."><div class="k">Today</div><div class="v">${num(meas, 1)} kWh</div><div class="s">so far · ${sub} · ${num(rest, 1)} kWh more planned</div></div>`;
 }
 
 // Sun on the ground after the clouds, the way the model sees it; cloud cover in the tooltip.
@@ -760,7 +765,11 @@ pages.history = async (redraw) => {
     return { name: u.name, short: u.name.split(' ')[0], color: zoneColor(u.zone), spans };
   });
   g.add({ title: 'Units running (height: share of each 5 minutes)' }).gantt(rows);
-  if (h.phase?.some(v => v !== null)) g.add({ title: 'Outdoor unit phase (kW)', unit: 'kW', height: 110, fmt: v => v.toFixed(1) }).line({ name: 'Phase', color: slot(6), t: h.t, y: h.phase });
+  if (h.phase?.some(v => v !== null)) {
+    const pp = g.add({ title: 'Outdoor unit phase (kW): as recorded, and the AC units’ part of it', unit: 'kW', height: 110, fmt: v => v.toFixed(1) });
+    pp.line({ name: 'Phase', color: slot(6), t: h.t, y: h.phase });
+    if (h.units_kw) pp.line({ name: 'Of it, the AC units', color: slot(7), t: h.t, y: h.units_kw, step: true, fill: true, width: 1 });
+  }
   const pr = h.prices || [];
   if (pr.length) g.add({ title: 'Electricity price (ct/kWh)', unit: 'ct', height: 110, fmt: v => v.toFixed(0) }).line({ name: 'Price', color: slot(6), t: pr.map(p => p[0]), y: pr.map(p => p[2] * 100), step: true, tEnd: pr.at(-1)[1] });
   g.add({ title: 'Outdoor temperature (°C)', unit: '°C', height: 100 }).line({ name: 'Outdoor', color: slot(0), t: h.t, y: h.tout });
@@ -769,14 +778,16 @@ pages.history = async (redraw) => {
   sunPanel(g, h, null);
   g.panels.forEach(p => p.draw());
 
-  // energy: phase-based where recorded, priced with the recorded prices
-  let kwh = 0, eur = 0;
+  // energy: the AC units' part of the phase (as the Energy page counts it) and the heaters' plugs,
+  // priced with the recorded prices; the phase as recorded for comparison
   const priceAt = t => { const p = pr.find(p => p[0] <= t && t < p[1]); return p ? p[2] : null; };
-  if (h.phase) h.t.forEach((t, i) => { const v = h.phase[i]; if (v !== null) { kwh += v / 12; const p = priceAt(t); if (p !== null) eur += v / 12 * p; } });
-  const heaterKwh = Object.values(h.heater || {}).reduce((a, arr) => a + arr.reduce((b, v) => b + (v || 0) / 12, 0), 0);
+  const sum = arr => { let kwh = 0, eur = 0; if (arr) h.t.forEach((t, i) => { const v = arr[i]; if (v !== null && v !== undefined) { kwh += v / 12; const p = priceAt(t); if (p !== null) eur += v / 12 * p; } }); return [kwh, eur]; };
+  const [acKwh, acEur] = sum(h.units_kw), [phKwh] = sum(h.phase);
+  const heaters = Object.values(h.heater || {}), [heKwh, heEur] = sum(h.t.map((_, i) => heaters.reduce((a, arr) => a + (arr[i] || 0), 0)));
   $('#hist-sum').innerHTML = `<div class="stats">
-    <div class="stat"><div class="k">Outdoor unit phase</div><div class="v">${num(kwh, 1)} kWh</div><div class="s">${num(eur, 2)} € at the recorded prices · includes other loads on that phase</div></div>
-    <div class="stat"><div class="k">Heaters</div><div class="v">${num(heaterKwh, 1)} kWh</div><div class="s">from their plugs</div></div>
+    ${h.units_kw ? `<div class="stat"><div class="k">AC units</div><div class="v">${num(acKwh, 1)} kWh</div><div class="s">${num(acEur, 2)} € at the recorded prices · the outdoor unit's phase while a unit runs (and ${ENERGY_AFTER_MIN} min after), less the other loads there</div></div>` : ''}
+    <div class="stat"><div class="k">Heaters</div><div class="v">${num(heKwh, 1)} kWh</div><div class="s">${num(heEur, 2)} € · from their plugs</div></div>
+    <div class="stat"><div class="k">Outdoor unit phase</div><div class="v">${num(phKwh, 1)} kWh</div><div class="s">as recorded, other loads on that phase included</div></div>
   </div>`;
 };
 
@@ -897,7 +908,7 @@ function drawEnergyDays(days) {
       <td class="e-sum">${sum}</td></tr>`;
   }
   const other = rows.reduce((a, d) => a + (d.other_kwh || 0), 0) / Math.max(1, rows.length);
-  html += `</table></div><p class="hint">Expected: what the day's first plan reckoned the units would draw, for the hours it reached and that were measured. Measured: the outdoor unit's phase less what it draws with every unit off (other loads there, about ${num(other, 1)} kWh a day), plus the heaters' plugs. Kept from now on; days before the update show measured only.</p>`;
+  html += `</table></div><p class="hint">Expected: what the day's first plan reckoned the units would draw, for the hours it reached and that were measured. Measured: ${ENERGY_MEASURED}, plus the heaters' plugs; about ${num(other, 1)} kWh a day on that phase left out as other loads.</p>`;
   box.innerHTML = html;
 }
 

@@ -86,6 +86,9 @@ def test_schedule_preview_and_history(client):
     assert "error" not in h, h.get("error")
     assert len(h["t"]) > 200 and set(h["temp"]) >= {"office", "living"}
     assert h["prices"]
+    # the units' part of the phase: never more than the phase, nothing where it is not known
+    ac, ph = h["units_kw"], h["phase"]
+    assert len(ac) == len(ph) and all((a is None) == (p is None) and (a is None or a <= p + 1e-9) for a, p in zip(ac, ph))
     assert "decisions" not in h  # a fortnight of them was most of the answer, and nothing used it
     assert client.get("/api/history?hours=24").content == client.get("/api/history?hours=24").content  # kept a minute
     r = client.get("/static/app.js")

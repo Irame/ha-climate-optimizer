@@ -239,7 +239,9 @@ The container starts as root, hands its data directory to `PUID:PGID` (default `
 
 ### Electricity, expected and measured
 
-The overview shows what the units draw, measured on the phase and the heaters' plugs and then as planned, above the price; the tooltip has what it costs an hour. The History page lists, per day, what the day's first plan expected the units to draw against what they drew over the same hours (the phase less what it draws with every unit off, plus the heaters), and what it cost. The overview's Today tile has the same for the day so far.
+The overview shows what the units draw, measured on the phase and the heaters' plugs and then as planned, above the price; the tooltip has what it costs an hour. The History page lists, per day, what the day's first plan expected the units to draw against what they drew over the same hours, and what it cost. The overview's Today tile has the same for the day so far.
+
+Measured, the AC units drew the outdoor unit's phase while one of them runs and for 10 minutes after the last stops (the outdoor unit may melt its coil once more), less what that phase draws at that hour of the day with every unit off (other loads there); never more than the learned electric limit, once training saw the unit reach it (more than that is another load). With every unit off longer, nothing counts. The heaters count from their plugs. The History page's phase chart shows the phase as recorded and the units' part of it.
 
 Both pages also chart the outdoor unit's efficiency (COP) as the model estimates it: where the AC units ran, or are to run in the plan, their heat over what the outdoor unit draws for it (its base while running and its loss at high load included, so a single unit at a low level shows a low COP), and, as a thin grey line throughout, the COP it would have making one usual heat (the median of the units' levels), to see how it goes with the weather. It is the trained model's, not a measurement: no heat is measured.
 

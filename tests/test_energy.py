@@ -1,0 +1,60 @@
+"""What the units drew, as measured: only while one runs, at most the electric limit."""
+
+from types import SimpleNamespace
+
+import numpy as np
+
+from climate_optimizer.energy import electric_cap, units_kw
+
+
+class FakeGrid:
+    def __init__(self, phase, running, step_min=5):
+        self.phase = np.asarray(phase, float)
+        self.run = np.asarray(running, float)
+        self.step_min = step_min
+        self.t = np.arange(len(self.phase)) * step_min * 60_000.0
+
+    @property
+    def K(self):
+        return len(self.t)
+
+    @property
+    def dt_h(self):
+        return self.step_min / 60
+
+    def unit_running(self, uid):
+        return self.run
+
+
+LAYOUT = SimpleNamespace(ac_units=[SimpleNamespace(id="living")])
+
+
+def test_only_while_a_unit_runs_and_shortly_after():
+    run = [0, 0, 1, 1, 1, 0, 0, 0, 0, 0]
+    g = FakeGrid([2.5] * 10, run)
+    prof = np.full(24, 0.2)
+    hod = np.zeros(10, int)
+    kw = units_kw(g, LAYOUT, prof, hod, None)
+    # before it starts: the oven, not the units; running and ten minutes after (two steps): the units'
+    assert list(kw[:2]) == [0, 0]
+    assert np.allclose(kw[2:7], 2.3)
+    assert list(kw[7:]) == [0, 0, 0]
+
+
+def test_never_more_than_the_electric_limit():
+    g = FakeGrid([4.0, 1.0, np.nan], [1, 1, 1])
+    kw = units_kw(g, LAYOUT, np.full(24, 0.1), np.zeros(3, int), 2.2)
+    assert kw[0] == 2.2 and np.isclose(kw[1], 0.9) and np.isnan(kw[2])
+    # what the phase draws below its usual other loads is nothing, not less
+    assert units_kw(FakeGrid([0.05], [1]), LAYOUT, np.full(24, 0.1), np.zeros(1, int), None)[0] == 0
+
+
+def test_the_limit_caps_once_training_saw_it_reached():
+    params = SimpleNamespace(plant={"Pmax": 2.24})
+
+    def planner(hours):
+        return SimpleNamespace(model=lambda: (None, params), report={"plant": {"hours_at_limit": hours}})
+
+    assert electric_cap(planner(24.3)) == 2.24
+    assert electric_cap(planner(0.2)) is None  # not reached: the limit is only at least that
+    assert electric_cap(SimpleNamespace(model=lambda: (None, params), report=None)) is None
