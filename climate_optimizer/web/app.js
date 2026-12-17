@@ -15,7 +15,12 @@ async function api(path, opts = {}) {
   const headers = { 'Content-Type': opts.raw ? 'application/octet-stream' : 'application/json', ...(opts.headers || {}) };
   const t = token();
   if (t) headers.Authorization = 'Bearer ' + t;
-  const r = await fetch('api/' + path, { ...opts, headers });
+  let r;
+  try {
+    r = await fetch('api/' + path, { ...opts, headers });
+  } catch {  // no answer at all: offline, or away from the network it serves (the installed app opens anyway)
+    throw new Error(navigator.onLine === false ? 'No connection: the optimizer cannot be reached.' : 'The optimizer cannot be reached.');
+  }
   if (r.status === 401) {
     const t2 = prompt('This optimizer needs its API token:');
     if (t2) { try { localStorage.setItem('co-token', t2); } catch { } return api(path, opts); }
@@ -2069,3 +2074,6 @@ function set(o, path, v) {
     } catch { }
   }, 1000);
 })();
+
+// installable on a phone (manifest.webmanifest): browsers allow a service worker over HTTPS (or on localhost) only
+if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => { });

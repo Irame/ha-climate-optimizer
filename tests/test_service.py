@@ -170,6 +170,26 @@ def test_ui_is_served(client):
     assert "cache-control" not in client.get("/healthz").headers
 
 
+def test_installable_as_an_app(client):
+    client.put("/api/config", json={"api_token": "secret"})
+    try:
+        page = client.get("/").text
+        assert 'rel="manifest" href="manifest.webmanifest"' in page
+        r = client.get("/manifest.webmanifest")  # no token: the phone fetches it without one
+        assert r.status_code == 200 and r.headers["content-type"].startswith("application/manifest+json")
+        m = r.json()
+        assert m["display"] == "standalone" and m["start_url"] == "./"
+        sizes = {i["sizes"] for i in m["icons"] if i["type"] == "image/png"}
+        assert {"192x192", "512x512"} <= sizes and any(i["purpose"] == "maskable" for i in m["icons"])
+        for i in m["icons"]:
+            assert client.get("/" + i["src"]).status_code == 200, i["src"]
+        sw = client.get("/sw.js")
+        assert sw.status_code == 200 and "javascript" in sw.headers["content-type"] and "/api/" in sw.text
+        assert client.get("/static/apple-touch-icon.png").status_code == 200
+    finally:
+        client.put("/api/config", json={"api_token": ""}, headers={"Authorization": "Bearer secret"})
+
+
 def test_fan_modes_come_from_the_proxy(client):
     svc = client.svc
     old = svc.cfgs.config.mapping

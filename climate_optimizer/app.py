@@ -621,6 +621,16 @@ def create_app(service: Service | None = None, data_dir: Path | None = None) -> 
         async def index():
             return FileResponse(WEB / "index.html")
 
+        # installing the page as an app: the manifest and the service worker next to the page, so
+        # that relative paths and the worker's scope cover it (behind a proxy's path too); no token
+        @app.get("/manifest.webmanifest")
+        async def manifest():
+            return FileResponse(WEB / "manifest.webmanifest", media_type="application/manifest+json", headers={"Cache-Control": "no-cache"})
+
+        @app.get("/sw.js")
+        async def service_worker():
+            return FileResponse(WEB / "sw.js", media_type="text/javascript", headers={"Cache-Control": "no-cache"})
+
     return app
 
 

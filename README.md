@@ -237,6 +237,20 @@ docker run --rm -p 8099:8099 -e DEMO=1 $(docker build -q .)
 
 The container starts as root, hands its data directory to `PUID:PGID` (default `1000:1000`) and then runs as that user, so a `./data` directory that Docker created as root works as it is. With `user:` set in the compose file the container cannot change ownership; the directory must then already be writable for that user.
 
+### On the phone
+
+The page installs as an app: Chrome on Android offers **Install app** in its menu, Safari on an iPhone **Share → Add to Home Screen**. It opens full screen with its own icon; without a connection it opens all the same and says it cannot reach the optimizer (it shows nothing old as current).
+
+Installing needs a secure connection. Over plain HTTP in the home network (`http://192.168.x.x:8099`), Chrome on Android only adds a shortcut that opens a browser tab. Three ways around that, the quickest first:
+
+1. **Chrome on the phone only:** open `chrome://flags/#unsafely-treat-insecure-origin-as-secure`, enter the optimizer's address exactly as you open it (`http://192.168.1.20:8099`), set it to *Enabled* and restart Chrome. Then *Install app* works. Only that phone trusts the address; nothing else changes.
+2. **Tailscale**, without a domain of your own: with Tailscale on the computer the optimizer runs on and on the phone, `tailscale serve --bg 8099` there gives it an HTTPS address with a valid certificate (`https://<computer>.<tailnet>.ts.net`, HTTPS certificates switched on in the Tailscale admin console). Open that and install; it works away from home too.
+3. **A domain of your own:** a reverse proxy with a real certificate in front of port 8099, such as Caddy or Nginx Proxy Manager with Let's Encrypt's DNS challenge, which needs no port opened to the internet. A self-signed certificate is not enough: the phone must trust it.
+
+Behind a proxy under a path (`https://example.org/climate/`) it works as well: the page asks for everything relative to where it is. With an API token set, the installed app asks for it once.
+
+iPhones add the page to the home screen over plain HTTP too, full screen, only without the offline page.
+
 ### Electricity, expected and measured
 
 The overview shows what the units draw, measured on the phase and the heaters' plugs and then as planned, above the price; the tooltip has what it costs an hour. The Energy page charts what the day's first plans expected the units to draw against what they drew: a column a day over a month, a month over a year, or a year each, with what it cost; tap a column for its figures, a month or a year to open it. Each finished day is kept once over (`GET /api/energy/bars?view=month|year|all&at=2026-12`), so the months and years stay after the recorded readings are pruned; on the first start with this version, the days still recorded are kept at once. Below, the last fortnight day by day, over the hours both have. The overview's Today tile has the same for the day so far.
