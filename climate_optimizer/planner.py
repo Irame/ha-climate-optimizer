@@ -552,11 +552,13 @@ class Planner:
         """The model run again over the last hour, with what the units really did, against
         what the thermometers say now (correction.hour_misses): what it keeps missing a room
         by goes into the plans as heat that room gains or loses beyond the model. Once every
-        five minutes; not over an hour with a window open, nor on readings older than a while."""
+        five minutes; not over an hour with a window open, nor on readings older than a while.
+        Learned whether or not the plans use it (Settings), so that it is up to date once they do."""
         from .model.correction import hour_misses, hour_response, step, with_correction
         cur = self.store.get("correction") or {}
         zones = dict(cur.get("zones") or {})
-        if now_ms - float(cur.get("t") or 0) < 4.5 * MIN:
+        t_last = float(cur.get("t") or 0)
+        if now_ms - t_last < 4.5 * MIN:
             return zones
         grid = recent.get("grid")
         misses = {}
@@ -567,8 +569,16 @@ class Planner:
         st = self.cfg.settings_obj()
         gain = min(1.0, (5.0 / 60.0) / max(st.correction_take_up_h, 0.1))  # of the miss, each five minutes
         leak = 0.5 ** (5.0 / 60.0 / max(st.correction_half_life_h, 0.5))
+        # last moved a while ago (the optimizer down, or an older version's): faded as it would have
+        # been every five minutes since, and over an hour on, what it missed by starts afresh
+        gap = (now_ms - t_last) / MIN if t_last else math.inf
+        fade = leak ** max(0.0, (gap - 5.0) / 5.0)
         for z in layout.zone_ids:
-            c = dict(zones.get(z) or {"kw": 0.0, "err": 0.0})
+            c = dict(zones.get(z) or {"kw": 0.0})
+            c["kw"] = float(c.get("kw", 0.0)) * fade
+            if gap > 60:
+                c.pop("err", None)
+                c.pop("miss", None)
             err = misses.get(z)
             if err is None:
                 c["kw"] = float(c.get("kw", 0.0)) * leak
@@ -577,7 +587,7 @@ class Planner:
                 lim = min(st.correction_limit_kw, self.CORR_LIMIT_K / r) if r > 1e-6 else 0.0
                 kw0 = float(c.get("kw", 0.0))
                 c["kw"] = step(kw0, err, r, gain, leak, lim)
-                c["err"] = round(0.9 * float(c.get("err", 0.0)) + 0.1 * err, 3)  # left over, with the correction
+                c["err"] = round(0.9 * float(c.get("err", err)) + 0.1 * err, 3)  # left over, with the correction
                 # what the model alone misses an hour on (shown): the leftover, and what the correction made up
                 c["miss"] = round(0.9 * float(c.get("miss", err)) + 0.1 * (err + r * kw0), 3)
             c["kw"] = round(c["kw"], 4)
@@ -593,14 +603,15 @@ class Planner:
         st = cfg.settings_obj()
         recent = self.recent(layout, params, now_ms)  # the state now, and what the model got wrong lately
         corr = {}
-        if st.plan_correction:
-            try:
-                corr = self.update_correction(now_ms, layout, params, recent)
-            except Exception:  # a correction that fails must not stop the plan
-                log.exception("plan correction")
-            for z, c in corr.items():
-                if z in params.zones and abs(c.get("kw", 0.0)) > 1e-4:
-                    params.zones[z]["q"] = params.zones[z].get("q", 0.0) + c["kw"]  # a copy: the model stays
+        try:  # learned also while the plans leave it out: up to date once they use it
+            corr = self.update_correction(now_ms, layout, params, recent)
+        except Exception:  # a correction that fails must not stop the plan
+            log.exception("plan correction")
+        if not st.plan_correction:
+            corr = {}
+        for z, c in corr.items():
+            if z in params.zones and abs(c.get("kw", 0.0)) > 1e-4:
+                params.zones[z]["q"] = params.zones[z].get("q", 0.0) + c["kw"]  # a copy: the model stays
         sysm = build(layout, params)
         tz = self.tz()
         loc = self.location()
@@ -984,11 +995,12 @@ class Planner:
                     out[zid] = min(out.get(zid, since), since)
         return out
 
-    def close_suggestion(self, plan: mpc.Plan, info: dict, now: float) -> tuple[float | None, str]:
-        """When open windows are best closed, and why; None when they may stay open."""
+    def close_suggestion(self, plan: mpc.Plan, info: dict, now: float) -> tuple[float | None, str, bool]:
+        """When open windows are best closed, and why; None when they may stay open. And whether
+        they are open to cool now, as the plan has it."""
         open_w = self.windows_open()
         if not open_w:
-            return None, "all closed"
+            return None, "all closed", False
         a = self.cfg.airing
         cur = self.airing_now
         later = float((self.store.get("close_later") or {}).get("until") or 0)
@@ -997,8 +1009,8 @@ class Planner:
         elif plan.vent is not None and (k := plan.step_at(now)) is not None and plan.vent[k] >= VENT_OPEN:
             j = next((j for j in range(k, len(plan.vent)) if plan.vent[j] < VENT_OPEN), None)
             if j is None:
-                return None, "open to cool, as far as the plan reaches"
-            at, why = float(plan.t[j]), "cool enough, or the outside air no longer helps"
+                return None, "as far as the plan reaches", True
+            return max(float(plan.t[j]), later), self.vent_end_reason(plan, info, j), True
         else:
             layout = self.cfg.layout_obj()
             tin = np.nanmean([self.live((self.cfg.mapping.get("zones") or {}).get(z, {}).get("thermometer")) for z in open_w])
@@ -1008,10 +1020,24 @@ class Planner:
             elif tout > tin and plan.mode == "cool":
                 at, why = now, "warmer outside than in"
             elif tout < tin and plan.mode == "heat":
-                at, why = min(open_w.values()) + a.duration_min * MIN, "aired long enough: more only lets the heat out"
+                at, why = min(open_w.values()) + a.duration_min * MIN, "aired long enough, more only lets the heat out"
             else:
-                return None, "the outside air helps now"
-        return max(at, later), why
+                return None, "the outside air helps now", False
+        return max(at, later), why, False
+
+    def vent_end_reason(self, plan: mpc.Plan, info: dict, j: int) -> str:
+        """Why the plan has the windows opened to cool closed at step j: the rooms are as cool as
+        wanted then, or it is hardly cooler outside than in, or else more would cost more than it saves
+        (the heat let out heated back later, the bother of opening)."""
+        zs = [z for z in self.aired_zones(self.cfg.layout_obj()) if z in plan.temp]
+        over = [float(plan.temp[z][j]) - float(plan.comfort[z][min(j, len(plan.comfort[z]) - 1)]) for z in zs if z in plan.comfort]
+        over = [x for x in over if math.isfinite(x)]
+        if over and max(over) <= 1.0:
+            return "the rooms are cool enough then"
+        tout = info.get("tout") or []
+        if zs and tout and float(tout[min(j, len(tout) - 1)]) >= float(np.mean([plan.temp[z][j] for z in zs])) - 1.0:
+            return "it is hardly cooler outside then"
+        return "longer would cost more than it saves"
 
     async def publish_windows(self, plan: mpc.Plan, info: dict) -> None:
         """Two sensors: when to open the windows to cool (venting), and when to close open ones."""
@@ -1022,11 +1048,11 @@ class Planner:
         iso = lambda ms: datetime.fromtimestamp(ms / 1000, timezone.utc).isoformat()
         layout = self.cfg.layout_obj()
         names = {z.id: z.name for z in layout.zones}
-        at, why = self.close_suggestion(plan, info, now)
+        at, why, venting = self.close_suggestion(plan, info, now)
         open_w = self.windows_open()
         if not open_w and (self.store.get("close_later") or {}).get("until"):
             self.store.put("close_later", {})  # closed: the next opening starts afresh
-        info["windows"] = {"open": sorted(open_w), "close_at": at, "reason": why}
+        info["windows"] = {"open": sorted(open_w), "close_at": at, "reason": why, "venting": venting}
         want = {a.close_sensor: (iso(at) if at else "unknown",
                                  {"friendly_name": "Climate optimizer: close windows", "device_class": "timestamp",
                                   "icon": "mdi:window-closed-variant", "rooms": [names[z] for z in sorted(open_w)], "reason": why,

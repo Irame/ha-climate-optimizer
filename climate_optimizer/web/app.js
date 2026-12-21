@@ -307,9 +307,17 @@ pages.dashboard = async (redraw) => {
 function airTile(P, info) {
   const w = info.windows || {};
   const vp = (info.venting?.periods || []).filter(p => p[1] > Date.now());
-  const closeLine = w.open?.length ? `<div class="s">${w.close_at ? `close the windows ${w.close_at <= Date.now() + MIN ? 'now' : 'at ' + fmtTime(w.close_at, S.tz)}` : 'windows may stay open'} · ${esc(w.reason || '')}</div>
+  // open windows: until when, and why then; open to cool now, the opening under way says so itself
+  const when = t => t <= Date.now() + MIN ? 'now' : (fmtDay(t, S.tz) !== fmtDay(Date.now(), S.tz) ? fmtDay(t, S.tz).split(',')[0] + ' ' : '') + fmtTime(t, S.tz);
+  const soon = w.close_at && w.close_at <= Date.now() + MIN;
+  const head = w.venting && !w.close_at ? 'Open to cool' : w.venting && !soon ? `Open to cool until ${when(w.close_at)}. Then close them`
+    : w.close_at ? `Close the windows ${soon ? 'now' : 'at ' + when(w.close_at)}` : 'The windows may stay open';
+  const closeLine = w.open?.length ? `<div class="s">${esc(head)}${w.reason ? ': ' + esc(w.reason) : ''}.</div>
     <div class="row card-actions" style="gap:6px;margin-top:6px"><button data-close-later="5">5 min longer</button></div>` : '';
-  const ventLine = S.config.airing?.venting ? `<div class="s">${vp.length ? 'to cool: ' + vp.slice(0, 2).map(p => `${p[0] <= Date.now() ? 'now' : fmtTime(p[0], S.tz)}–${fmtTime(p[1], S.tz)}`).join(', ') : 'no opening to cool in the plan'}</div>` : '';
+  const ahead = vp.filter(p => !(w.venting && w.open?.length && p[0] <= Date.now()));
+  const span = p => p[0] <= Date.now() ? `now until ${when(p[1])}` : `${when(p[0])} to ${when(p[1])}`;
+  const ventLine = !S.config.airing?.venting ? '' : !vp.length ? '<div class="s">Opening the windows to cool: none planned.</div>'
+    : ahead.length ? `<div class="s">Open the windows to cool: ${ahead.slice(0, 2).map(span).join(', then ')}.</div>` : '';
   const ai = info.airing;
   if (!S.config.airing?.enabled || !ai) {
     return closeLine || ventLine ? `<div class="stat"><div class="k">Windows</div>${ventLine}${closeLine}</div>` : '';
@@ -1472,14 +1480,14 @@ pages.model = async () => {
     }
     if (rep.power_note) html += `<div class="msg">${esc(rep.power_note)}</div>`;
     if (m.kept) html += `<div class="msg">Planning with an earlier model, chosen ${ago(m.kept)}. Nightly training waits until you retrain by hand.</div>`;
-    const corr = S.status?.correction || {};
-    html += `<div class="card adv"><h3>Rooms</h3><div class="table-wrap"><table><tr><th>Room</th><th class="num">Size</th><th class="num">Error on check days</th><th class="num">Bias</th><th class="num">Heat stored</th><th class="num">Heat loss</th><th class="num">Time constant</th><th class="num">Model an hour on</th><th class="num">Correction</th></tr>`;
+    const corr = S.status?.correction || {}, corrUsed = S.config?.settings?.plan_correction !== false;
+    html += `<div class="card adv"><h3>Rooms</h3><div class="table-wrap"><table><tr><th>Room</th><th class="num">Size</th><th class="num">Error on check days</th><th class="num">Bias</th><th class="num">Heat stored</th><th class="num">Heat loss</th><th class="num">Time constant</th><th class="num">Model an hour on</th><th class="num">${corrUsed ? 'Correction' : 'Correction (not used)'}</th></tr>`;
     L.zones.forEach((z, i) => {
       const zs = rep.zones?.[z.id] || {}, c = corr[z.id];
       html += `<tr><td>${esc(z.name)}</td><td class="num">${z.area_m2 ? `${num(z.area_m2, 0)} m² × ${num(z.height_m || 2.5, 1)} m` : '–'}</td><td class="num">${num(rep.rmse_val?.[i], 2)} K</td><td class="num">${num(rep.bias_val?.[i], 2)} K</td><td class="num">${num(zs.C, 1)} kWh/K</td><td class="num">${num((zs.Hloss || 0) * 1000, 0)} W/K</td><td class="num">${num(zs.tau_h, 0)} h</td>
         <td class="num">${c && c.miss !== undefined ? (c.miss > 0 ? '+' : '') + num(c.miss, 2) + ' K' : '–'}</td><td class="num">${c ? (c.kw > 0 ? '+' : '') + num(c.kw * 1000, 0) + ' W' : '–'}</td></tr>`;
     });
-    html += `</table></div><p class="hint">Error: how far whole days predicted from midnight, from nothing but weather and what the units did, stayed from the thermometers. Model an hour on: run over the last hour from where each room was, with what the units really did and the weather as it was, how much warmer (+) than measured the model ends it, lately. Correction: the heat the plans add for it, beyond the model (minus: the room loses more than the model knows), taken up within a couple of hours and fading within a day once the misses stop (Settings). What was planned or decided meanwhile (a comfort temperature changed, a run, a rule) plays no part.</p></div>`;
+    html += `</table></div><p class="hint">Error: how far whole days predicted from midnight, from nothing but weather and what the units did, stayed from the thermometers. Model an hour on: run over the last hour from where each room was, with what the units really did and the weather as it was, how much warmer (+) than measured the model ends it, lately. Correction: the heat the plans add for it, beyond the model (minus: the room loses more than the model knows), taken up within a couple of hours and fading within a day once the misses stop (Settings). What was planned or decided meanwhile (a comfort temperature changed, a run, a rule) plays no part.${corrUsed ? '' : ' Switched off in Settings: learned all the same, so that it is up to date once switched on, but the plans leave it out.'}</p></div>`;
     html += `<div class="card adv"><h3>Units</h3><div class="table-wrap"><table><tr><th>Unit</th><th>Heat per fan level</th><th class="num">Rated</th></tr>`;
     for (const u of L.units) {
       const p = m.params.units[u.id] || {};

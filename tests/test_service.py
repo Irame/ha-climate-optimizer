@@ -736,6 +736,41 @@ def test_close_windows_sensor(client):
     assert not svc.store.get("close_later")
 
 
+def test_windows_open_to_cool_are_closed_with_a_reason(client):
+    from types import SimpleNamespace
+
+    from climate_optimizer import mpc
+
+    svc = client.svc
+    p = svc.planner
+    world = svc.ha.world
+    world.windows["office"] = True
+    _see(svc)
+    held = p.airing_now
+    p.airing_now = None
+    svc.store.put("close_later", {})
+    now = time.time() * 1000
+    t = np.array([now - 60_000 + i * 15 * 60_000 for i in range(9)], float)
+    zs = p.aired_zones(p.cfg.layout_obj())
+
+    def ask(temp, tout, vent=(1, 1, 1, 0, 0, 0, 0, 0)):
+        pl = SimpleNamespace(t=t, vent=np.array(vent, float), mode="cool",
+                             temp={z: np.full(9, temp) for z in zs}, comfort={z: np.full(8, 22.0) for z in zs})
+        pl.step_at = lambda ms: mpc.Plan.step_at(pl, ms)
+        return p.close_suggestion(pl, {"tout": [tout] * 8}, now)
+
+    try:
+        assert ask(22.5, 15.0) == (t[3], "the rooms are cool enough then", True)
+        assert ask(26.0, 25.5) == (t[3], "it is hardly cooler outside then", True)
+        assert ask(26.0, 15.0) == (t[3], "longer would cost more than it saves", True)
+        assert ask(26.0, 15.0, vent=(1,) * 8) == (None, "as far as the plan reaches", True)
+        assert ask(26.0, 15.0, vent=(0,) * 8)[2] is False  # open, but not to cool
+    finally:
+        p.airing_now = held
+        world.windows["office"] = False
+        _see(svc)
+
+
 def test_venting_sensor_and_rules(client):
     from climate_optimizer.comfort import Rule
 
@@ -1013,6 +1048,48 @@ def test_plans_are_corrected_by_their_misses(client):
     assert p.update_correction(now + 60_000, layout, params, recent) == zones  # not again within five minutes
     stale = p.update_correction(now + 60 * 60_000, layout, params, recent)  # readings an hour old: only fades
     assert zones["living"]["kw"] <= stale["living"]["kw"] < 0
+    store.put("correction", {})
+
+
+def test_a_correction_left_long_ago_has_faded(client, monkeypatch):
+    """One last moved long ago (the optimizer down, an older version's) has faded as it would have
+    since, and what it missed by starts afresh; one moved ten minutes ago fades by a step only."""
+    import types
+
+    from climate_optimizer.model import correction
+
+    p, store = client.svc.planner, client.svc.store
+    layout, params = p.model()
+    monkeypatch.setattr(correction, "hour_misses", lambda *a, **k: {z: 0.0 for z in layout.zone_ids})
+    monkeypatch.setattr(correction, "hour_response", lambda *a, **k: 0.5)
+    now = 1_800_000_000_000.0
+    recent = {"grid": types.SimpleNamespace(K=20, t=np.array([now - 5 * 60_000]), step_min=5), "Tm": None, "Tw": None}
+    old = {"kw": -0.4, "err": 0.8, "miss": 0.9}
+    store.put("correction", {"t": int(now - 30 * 864e5), "zones": {"office": dict(old)}})
+    office = p.update_correction(now, layout, params, recent)["office"]
+    assert abs(office["kw"]) < 1e-3 and office["miss"] == 0.0 and office["err"] == 0.0
+    store.put("correction", {"t": int(now - 10 * 60_000), "zones": {"office": dict(old)}})
+    office = p.update_correction(now, layout, params, recent)["office"]
+    assert office["kw"] == pytest.approx(-0.4, abs=0.01) and office["err"] == pytest.approx(0.72)
+    store.put("correction", {})
+
+
+def test_a_correction_switched_off_is_learned_but_not_planned_with(client, monkeypatch):
+    """Switched off, the plans leave the correction out, but it is kept up to date: switched on, the
+    plans have it as it is now, not as it was when last on."""
+    p, store = client.svc.planner, client.svc.store
+    now = time.time() * 1000
+    inputs = {"prices": [(int(now - 3.6e6), int(now + 48 * 3.6e6), 0.3)], "events": [], "errors": [],
+              "forecast": {"t": np.array([now - 3.6e6, now + 48 * 3.6e6]), "temp": np.array([5.0, 5.0]),
+                           "cloud": np.array([0.5, 0.5]), "rh": np.array([np.nan, np.nan])}}
+    store.put("correction", {"t": int(now - 6 * 60_000), "zones": {"living": {"kw": -0.3, "err": 0.0, "miss": 0.5}}})
+    monkeypatch.setitem(client.svc.cfgs.config.settings, "plan_correction", False)
+    _, info = p.build_problem(now, inputs)
+    assert info["correction"] == {} and not any("beyond the model" in n for n in info["notes"])
+    assert store.get("correction")["t"] == int(now)  # moved on all the same
+    monkeypatch.setitem(client.svc.cfgs.config.settings, "plan_correction", True)
+    _, info = p.build_problem(now + 60_000, inputs)
+    assert info["correction"]["living"]["kw"] < -0.2 and any(n.startswith("Living room") and "beyond the model" in n for n in info["notes"])
     store.put("correction", {})
 
 
