@@ -602,8 +602,10 @@ def test_days_kept_for_the_months_and_years(client):
     kept = svc.store.get(energy.DAILY)
     today = datetime.now(svc.planner.tz()).date().isoformat()
     assert n == len(kept) > 0 and today not in kept  # finished days only
-    first = min(kept)
-    assert kept[first]["meas"] > 0 and kept[first]["v"] == energy.METHOD
+    # the demo's rows begin a week ago at this time of day: late in the evening, its first day is
+    # a night hour or two with nothing running
+    first = min(d for d, r in kept.items() if r["meas"])
+    assert kept[first]["v"] == energy.METHOD and (datetime.fromisoformat(today) - datetime.fromisoformat(first)).days > energy.RECHECK_DAYS
     # kept as it was once its rows are gone; a day kept by an older way is reckoned anew while they last
     old = {**kept[first], "meas": 99.0}
     svc.store.put(energy.DAILY, {**kept, first: old, "2020-01-01": {**old, "v": 1}})
