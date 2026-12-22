@@ -1073,6 +1073,8 @@ def test_a_correction_left_long_ago_has_faded(client, monkeypatch):
     store.put("correction", {"t": int(now - 10 * 60_000), "zones": {"office": dict(old)}})
     office = p.update_correction(now, layout, params, recent)["office"]
     assert office["kw"] == pytest.approx(-0.4, abs=0.01) and office["err"] == pytest.approx(0.72)
+    # the model alone, without the 0.4 kW the room loses beyond it, ends it 0.2 K warmer still
+    assert office["miss"] == pytest.approx(0.9 * 0.9 + 0.1 * 0.5 * 0.4, abs=0.002)
     store.put("correction", {})
 
 
@@ -1080,18 +1082,18 @@ def test_a_correction_switched_off_is_learned_but_not_planned_with(client, monke
     """Switched off, the plans leave the correction out, but it is kept up to date: switched on, the
     plans have it as it is now, not as it was when last on."""
     p, store = client.svc.planner, client.svc.store
-    now = time.time() * 1000
+    now = time.time() * 1000 + 10 * 60_000  # ahead of the plans on the clock: they leave it alone meanwhile
     inputs = {"prices": [(int(now - 3.6e6), int(now + 48 * 3.6e6), 0.3)], "events": [], "errors": [],
               "forecast": {"t": np.array([now - 3.6e6, now + 48 * 3.6e6]), "temp": np.array([5.0, 5.0]),
                            "cloud": np.array([0.5, 0.5]), "rh": np.array([np.nan, np.nan])}}
     store.put("correction", {"t": int(now - 6 * 60_000), "zones": {"living": {"kw": -0.3, "err": 0.0, "miss": 0.5}}})
     monkeypatch.setitem(client.svc.cfgs.config.settings, "plan_correction", False)
     _, info = p.build_problem(now, inputs)
-    assert info["correction"] == {} and not any("beyond the model" in n for n in info["notes"])
+    assert info["correction"] == {}
     assert store.get("correction")["t"] == int(now)  # moved on all the same
     monkeypatch.setitem(client.svc.cfgs.config.settings, "plan_correction", True)
     _, info = p.build_problem(now + 60_000, inputs)
-    assert info["correction"]["living"]["kw"] < -0.2 and any(n.startswith("Living room") and "beyond the model" in n for n in info["notes"])
+    assert info["correction"]["living"]["kw"] < -0.2
     store.put("correction", {})
 
 

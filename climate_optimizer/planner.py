@@ -588,8 +588,9 @@ class Planner:
                 kw0 = float(c.get("kw", 0.0))
                 c["kw"] = step(kw0, err, r, gain, leak, lim)
                 c["err"] = round(0.9 * float(c.get("err", err)) + 0.1 * err, 3)  # left over, with the correction
-                # what the model alone misses an hour on (shown): the leftover, and what the correction made up
-                c["miss"] = round(0.9 * float(c.get("miss", err)) + 0.1 * (err + r * kw0), 3)
+                # what the model alone misses an hour on (shown): the leftover, less what the correction
+                # warmed the room by (r kW more heat in, r K warmer)
+                c["miss"] = round(0.9 * float(c.get("miss", err)) + 0.1 * (err - r * kw0), 3)
             c["kw"] = round(c["kw"], 4)
             zones[z] = c
         self.store.put("correction", {"t": int(now_ms), "zones": zones})
@@ -619,13 +620,7 @@ class Planner:
         zmap = mapping.get("zones") or {}
         umap = mapping.get("units") or {}
         info: dict = {"notes": list(inputs.get("errors", []))}
-        info["correction"] = corr
-        for z, c in corr.items():
-            if abs(c.get("kw", 0.0)) >= 0.02:
-                name = next((x.name for x in layout.zones if x.id == z), z)
-                info["notes"].append(f"{name}: planned with {c['kw'] * 1000:+.0f} W beyond the model "
-                                     f"(run over an hour with what the units really did, the model alone ends the room "
-                                     f"{abs(c.get('miss', 0.0)):.1f} K too {'warm' if c.get('miss', 0.0) > 0 else 'cold'})")
+        info["correction"] = corr  # the overview shows it with each room
 
         prices = inputs.get("prices") or []
         if not prices:

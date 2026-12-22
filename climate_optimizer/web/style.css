@@ -98,6 +98,7 @@ h3 { font-size: 14px; margin: 0 0 10px; font-weight: 650; }
 .badge.on { background: color-mix(in srgb, var(--s2) 18%, transparent); color: var(--ink); }
 .badge.cool { background: color-mix(in srgb, var(--s1) 18%, transparent); color: var(--ink); }
 .badge.warn { background: color-mix(in srgb, var(--warning) 25%, transparent); color: var(--ink); }
+a.badge { text-decoration: none; }
 [hidden] { display: none !important; }
 .badge .x { background: none; border: 0; padding: 0 0 0 6px; font-size: 13px; line-height: 1; color: inherit; }
 .unit-card .card-actions { gap: 6px; margin-top: 8px; }

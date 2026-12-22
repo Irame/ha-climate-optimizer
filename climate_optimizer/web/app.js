@@ -214,6 +214,11 @@ pages.dashboard = async (redraw) => {
   // one card per unit
   html += '<div class="grid-cards">';
   const layout = S.config.layout;
+  // what the plans add for a room beyond the model (Model page): a badge, the why on hover
+  const corrW = c => `${c.kw > 0 ? '+' : '−'}${num(Math.abs(c.kw) * 1000, 0)} W`;
+  const corrOf = z => { const c = info.correction?.[z]; return c && Math.abs(c.kw) >= 0.02 ? c : null; };
+  const corrWhy = c => `Planned with ${corrW(c)} beyond the model` + (Number.isFinite(c.miss) && Math.abs(c.miss) >= 0.05
+    ? `: run over the last hour with what the units really did, the model alone ends the room ${num(Math.abs(c.miss), 1)} K too ${c.miss > 0 ? 'warm' : 'cold'}` : '');
   for (const u of layout.units) {
     const z = st.zones[u.zone] || {};
     const us = st.units[u.id] || {};
@@ -236,7 +241,9 @@ pages.dashboard = async (redraw) => {
     if (ui.note) notes.push(`<span class="badge warn">${esc(ui.note)}</span>`);
     if (ui.anyway && st.shadow) notes.push('<span class="badge">planned anyway</span>');
     if ((z.windows_open || []).length) notes.push('<span class="badge warn">window open</span>');
-    const opt = us.proxy_attrs?.optimizer;
+    const corr = corrOf(u.zone);
+    if (corr) notes.push(`<a class="badge" href="#model" title="${esc(corrWhy(corr))}">corrected ${corrW(corr)}</a>`);
+    const opt = us.proxy_attrs?.optimizer === 'following' ? '' : us.proxy_attrs?.optimizer;  // following: as it should be
     const ovs = st.overrides || [];
     const zo = ovs.find(o => o.kind === 'target' && o.zone === u.zone);
     const ru = ovs.find(o => o.kind === 'run' && o.unit === u.id);
@@ -255,6 +262,9 @@ pages.dashboard = async (redraw) => {
     </div>`;
   }
   html += '</div>';
+  const withUnit = new Set(layout.units.map(u => u.zone));
+  const rest = layout.zones.filter(z => !withUnit.has(z.id) && corrOf(z.id));
+  if (rest.length) html += `<p class="hint" style="margin:-6px 0 12px">${rest.map(z => `<span title="${esc(corrWhy(corrOf(z.id)))}">${esc(z.name)} corrected ${corrW(corrOf(z.id))}</span>`).join(' · ')} · <a href="#model">Model</a></p>`;
 
   if (P) {
     const c = P.cost;
